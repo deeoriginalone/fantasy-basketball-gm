@@ -375,12 +375,14 @@ and `pre-phase9-a11y` (the `8e51670` frontend); see
   running API and frontend equal `8e51670`/`db8d307` byte for byte, all suites
   pass, the live payloads equal the Phase 9 code on the same data, and the
   desktop browser acceptance passed with axe 0. See
-  [the 2026-11-28 session notes](docs/sessions/2026-11-28.md).
+  [the 2026-11-28 session notes](docs/sessions/2026-11-28.md). Later that day
+  the API alone was updated to `c35f9bc` (schedule eligibility, below; same
+  model version, frontend unchanged).
 - Known limits: remaining games run to the end of the NBA regular season,
   not the fantasy playoffs; replacement level assumes the best available
-  player stays available. Persisted schedules do not exclude games that do
-  not count for fantasy, such as the NBA Cup Championship (2026-12-11) once
-  its teams are set, so window games and remaining games could include it.
+  player stays available. Since `c35f9bc` (2026-11-28) window games and
+  remaining games count only fantasy regular-season games, so the NBA Cup
+  Championship (2026-12-11) can no longer enter them.
 
 **Phase 8: weekly production season blend** (model
 `waiver-season-blend-phase8`; 2026-11-24 read-only audit and test-first
@@ -808,6 +810,23 @@ Yahoo team abbreviation and the general NBA daily-game table. No applicable
 rows means UNKNOWN/null counts; in-window rows mean PARTIAL, never COMPLETE.
 Mapping, status-source, schedule-coverage and freshness diagnostics are exposed
 separately so unknown evidence is not presented as zero or healthy.
+
+**Only fantasy regular-season games count** (2026-11-28, commit `c35f9bc`,
+installed API-only; model version unchanged; no migration). The third digit
+of the NBA game ID is the season type:
+
+- Only `002` (regular season) games can enter `player_schedule`. That
+  includes every NBA Cup group, quarterfinal and semifinal game.
+- The read-time filter applies the same rule to window games, window points,
+  off-days, remaining games, schedule percentiles and Phase 9 inputs.
+- Excluded: the NBA Cup Championship (`006`, 2026-12-11), preseason
+  (`001`), All-Star, play-in and playoff games.
+- Unknown or malformed IDs fail closed, and unrecognized types are logged.
+
+The rule lives in one place, `backend/app/services/nba/game_eligibility.py`.
+Schedule completeness is unchanged (still PARTIAL), and there is no new
+provider, schedule scaling or method change. Evidence:
+[the 2026-11-28 session notes](docs/sessions/2026-11-28.md).
 The frontend warns when the served model version differs from the one it
 was built for (`waiver-horizon-evidence-phase6`); do not use a stale board for
 a decision.

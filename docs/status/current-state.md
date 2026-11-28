@@ -1,4 +1,93 @@
-# CURRENT STATE — Phase 9 Running and Re-verified — 2026-11-28
+# CURRENT STATE — Schedule Eligibility Fix Installed (API Only) and Verified — 2026-11-28
+
+**STATUS: INSTALLED AND VERIFIED.** Only NBA games that count toward the
+fantasy regular season can enter player schedules and Waiver Center
+calculations.
+
+- **Commit:** `c35f9bc` ("fix: count only fantasy regular-season games in
+  waiver schedules"), pushed.
+- **Install:** the running app's API only, recreated at 21:13:59–21:14:15 UTC.
+  The model version is unchanged (`waiver-permanent-drop-phase9`), and there
+  was no migration, refresh, provider call or data change.
+- **Evidence (local, untracked):** `qa-work/2026-11-28-schedule-eligibility/`
+  (`deployment-acceptance.md`). Details are in `docs/sessions/2026-11-28.md`.
+
+- **Running app (2026-11-28 21:14 UTC):**
+  - api `4d8d15e666be`, image `sha256:09d07c0479d9…`, built from `c35f9bc`.
+    - Its 106 `/app` files equal the commit, and pip freeze equals the
+      replaced image (45 packages, no drift).
+    - Same IP (172.21.0.3); the uncommitted Compose memory keys are still
+      applied (1536m limit and swap, 512m reservation).
+    - Migrations 0001–0006.
+  - frontend `684201829a5b` (`db8d307`), db `32ee446dd34c` and caddy
+    `08198174d855` were not recreated. The fix needs no frontend change: the
+    built bundle is byte-identical.
+- **Root cause:** `rebuild_player_schedule` kept every game with both teams
+  known, whatever its type. The waiver loader read every persisted row. The
+  NBA Cup Championship (`0062600001`, 2026-12-11), which does not count for
+  fantasy, would therefore have entered both finalists' schedules after the
+  2026-12-08 semifinals and a refresh.
+- **Contract (persisted evidence, no provider calls):**
+  - Digit 3 of the NBA game ID is the season type. `nba_games` holds `001`
+    preseason (67), `002` regular season (1,228, Cup group and knockout games
+    included) and `006` Cup Championship (1).
+  - 8,257 game logs agree with 0 contradictions ("Regular Season" = `002` /
+    `SEASON_ID` 22026).
+  - Labels cannot separate the Championship from the semifinals.
+  - Rule: only `002` counts, and everything else fails closed (see
+    `docs/project-memory.md`).
+- **Test first:** 3 new tests failed on the pre-fix code and pass on the fix.
+  Fixtures now use source-shaped IDs and were neutral on the pre-fix code
+  (332 passed).
+- **Current-data parity:** pre-fix and fixed code are identical on a restored
+  copy of today's data. That holds for all 64 payloads, the schedules in four
+  horizons and the pair sets, including the in-memory unblind probe. Today's
+  persisted schedule holds only `002` rows (45,545 rows, 945 games), and the
+  Cup final still has TBD teams.
+- **Counterfactual (copies with DET / DAL set as finalists):**
+  - With the pre-fix code, 47 finalists' players gained a phantom game.
+    Schedule percentiles of 649 (Next 14 Days) and 508 (Rest of Season)
+    other players moved.
+  - With the in-memory unblind probe:
+    - the Next 14 Days best move Keegan Murray / Kevin Huerter fell from
+      +1.0684 to +0.2639, and 12 supported moves were lost;
+    - the Rest of Season best move fell from +0.5231 to +0.0855, and 4
+      supported moves were lost.
+  - The fixed code (clean rebuild, or stale rows plus the read filter) is
+    identical to the baseline everywhere.
+- **Regression:**
+  - Backend: full 509 in the working tree and 509 inside the built image;
+    waiver files 343, Phase 9 subset 15.
+  - Frontend: unit 82, `tsc -b` and build pass.
+  - Desktop Playwright: 26 passed.
+  - Gitleaks: clean.
+- **Acceptance (GET only, through Caddy with TLS validated):**
+  - 67 GETs (21:15:52–21:22:15 UTC), all 200. They equal a pinned
+    fixed-code shadow of the same data on all 63 waiver payloads, with 0
+    invariant violations.
+  - Desktop browser: axe 0 in 18 states, focus returned in all four horizons,
+    no overflow, 22 requests all GET, 0 external.
+  - The database was identical from the backup (19:44) to the end (21:36):
+    29 tables, 79,558 rows.
+  - The only non-200s were 8 × 502 during the 13 s API restart: this work's
+    health poll and the existing observer agent on another LAN machine, which
+    recovered by itself at 21:14:25.
+- **Backup (private, not committed):**
+  `~/fantasy-gm-pre-schedule-eligibility-20261128T194448Z.dump` (`pg_dump
+  -Fc`, 138,346,291 bytes, mode 0600, SHA-256 `d64dc55421b3…`). It has 29
+  TABLE and 29 TABLE DATA; restored, it equals the live row counts.
+- **Rollback:** retag `fantasy-basketball-gm-api:pre-schedule-eligibility`
+  (`sha256:66a3c068…`, the replaced `455c7a7` image) as `latest`, then run
+  `docker compose up -d --no-deps api`. No database rollback is needed.
+- **Unchanged and still open:**
+  - The weekly blind spot (Norman Powell) still makes every weekly pair
+    CANNOT EVALUATE.
+  - Remaining games still run to the NBA regular-season end (2027-04-11), not
+    the league end (2027-04-04).
+  - Schedule completeness stays PARTIAL.
+  - The Compose memory keys are still uncommitted (user decision).
+
+# Phase 9 Running and Re-verified — 2026-11-28 (the API was updated to `c35f9bc` at 21:14 UTC; see above)
 
 **STATUS: PHASE 9 RUNNING AND RE-VERIFIED** (model
 `waiver-permanent-drop-phase9`; read-only re-verification 2026-11-28
@@ -73,11 +162,12 @@ nothing was rebuilt, installed or recreated, and no migration ran. Evidence
   792 / 781 / 733 pairs that clear every gate (PASS included) and 0 / 11 / 55
   permanence-blocked positive pairs. That is a causality probe, not a
   method.
-- **Schedule finding (not yet affecting data):** the NBA Cup Championship
-  (`0062600001`, 2026-12-11) is persisted with TBD teams. It does not count
-  for fantasy, but player schedules have no game-type filter, so once its
-  teams are set and a refresh runs, both finalists gain a phantom game in
-  windows covering 2026-12-11.
+- **Schedule finding (fixed later that day by `c35f9bc`; see above):** the
+  NBA Cup Championship (`0062600001`, 2026-12-11) is persisted with TBD
+  teams. It does not count for fantasy, but player schedules had no
+  game-type filter. Once its teams were set and a refresh ran, both
+  finalists would have gained a phantom game in windows covering
+  2026-12-11.
 - **Backup (private, not committed):**
   `~/fantasy-gm-phase9-reverify-20261128T175605Z.dump` (`pg_dump -Fc`,
   138,346,291 bytes, mode 0600, SHA-256 `d0539e42940c…`). 29 TABLE and 29

@@ -147,6 +147,36 @@
 
 ## Waiver Center Invariants
 
+- **Only fantasy regular-season games count** (2026-11-28, commit `c35f9bc`,
+  installed API-only in the running app; model version unchanged; no
+  migration). See `docs/sessions/2026-11-28.md`.
+  - **Contract:** the 3rd digit of the 10-digit NBA game ID is the season
+    type.
+    - Proven on every persisted row: `001` preseason (67), `002` regular
+      season (1,228, including NBA Cup group, quarterfinal and semifinal
+      games and Global Games) and `006` NBA Cup Championship (1). In 8,257
+      game logs, "Regular Season" is `002` / `SEASON_ID` 22026 and "Pre
+      Season" is `001` / 12026, with 0 contradictions.
+    - Public sources (nba_api PR #457, `llimllib/nba_data`) also document
+      `003` All-Star, `004` playoffs, `005` play-in and `006` Cup final.
+    - Only `002` counts. The Cup Championship does not count for fantasy.
+      Labels and subtypes are display text and cannot carry the rule.
+  - **One definition:** `backend/app/services/nba/game_eligibility.py`
+    (`counts_for_fantasy_regular_season` in Python,
+    `fantasy_regular_season_game` in SQL; pattern `002` + 7 digits). A test
+    holds the two forms equal. Never add a second copy, a label-based rule
+    or a date-based rule.
+  - **Where it applies:**
+    - `rebuild_player_schedule` persists only counting games. It rebuilds on
+      every NBA import, so no migration is needed.
+    - `load_context` filters schedule rows, the schedule summary and the daily
+      games at read time, so stale rows cannot leak.
+    - Every window, remaining-games count, off-day count, schedule
+      percentile and Phase 9 input flows from that filtered context.
+  - **Fail closed:** unknown or malformed IDs never count, and unrecognized
+    types log a warning. A player whose only rows are excluded has
+    `NO_PLAYER_SCHEDULE_ROWS` and UNKNOWN coverage, never zero games.
+    Completeness stays PARTIAL; this is not a completeness manifest.
 - **Phase 9: short-horizon permanent-drop policy** (model
   `waiver-permanent-drop-phase9`; **deployed and verified** 2026-11-25 02:31
   UTC: the API from commit `8e51670`, the frontend with the accessibility fix
@@ -200,11 +230,10 @@
     season, not the fantasy league's end or playoffs, so the gate is slightly
     stricter than the fantasy schedule late in the season. Replacement level
     assumes the best available player stays available (re-read per request).
-    Persisted schedules keep every game with both teams known, whatever its
-    type (`rebuild_player_schedule` has no game-type filter), so a game that
-    does not count for fantasy, such as the NBA Cup Championship
-    (`0062600001`, 2026-12-11) once its teams are set, would enter window
-    games, window points and remaining games.
+    Remaining games count only fantasy regular-season games (the first
+    invariant above). Before `c35f9bc`, the NBA Cup Championship
+    (`0062600001`, 2026-12-11) would have entered window games, window points
+    and remaining games once its teams were set.
 - **Weekly comparisons need every non-injury roster value** (verified
   2026-11-28, unchanged since Phase 4): the loader fixes one common component
   mask over the swap roster and every comparable candidate. If any

@@ -91,7 +91,11 @@ games. It is **deployed and verified** (2026-11-24 10:32 UTC, commit
 It is **deployed and verified** (accepted 2026-11-25 02:31 UTC, commits
 `8e51670` and `db8d307`, no migration or data change; item 1) and was
 **re-verified read-only on 2026-11-28** with nothing rebuilt or recreated
-(`docs/sessions/2026-11-28.md`).
+(`docs/sessions/2026-11-28.md`). The schedule eligibility fix (`c35f9bc`)
+counts only fantasy regular-season games: the NBA Cup Championship,
+preseason and other non-`002` games never enter schedules or windows. It was
+**installed API-only and verified** on 2026-11-28 21:14 UTC, with the same
+model version and no migration (item 1).
 
 Driveway Dudes is Head-to-Head Points, not categories. Fantasy PPG uses
 `PTS + 1.2*REB + 1.5*AST + 3*BLK + 3*STL - TO` from persisted Yahoo settings.
@@ -107,20 +111,32 @@ and wording cleanup deployment (2026-11-15 02:36 UTC) and the heavy-read
 admission deployment (2026-11-15 14:50 UTC), the Phase-7
 decision-integrity deployment (2026-11-21 16:36 UTC), the Phase-7.1
 Compare-a-Drop deployment (2026-11-21 21:46 UTC), the Phase-8 weekly
-production blend deployment (2026-11-24 10:32 UTC) and the Phase-9
-permanent-drop deployment (accepted 2026-11-25 02:31 UTC) are complete (see the
+production blend deployment (2026-11-24 10:32 UTC), the Phase-9
+permanent-drop deployment (accepted 2026-11-25 02:31 UTC) and the schedule
+eligibility install (2026-11-28 21:14 UTC, API only) are complete (see the
 [current-state report](current-state.md)); do not repeat them.
 Nothing below may run without explicit user authorization, and none of it
 may run as a side effect of review or documentation work.
 
 1. **Phase 9 is deployed and verified** (`waiver-permanent-drop-phase9`,
    accepted 2026-11-25 02:31 UTC; re-verified read-only 2026-11-28); do not
-   repeat it. The running app's API is `ae3a52bf1e8a`, recreated by a
-   `docker compose up -d` on 2026-11-28 16:45 UTC from the same `8e51670`
-   image (it applied the uncommitted Compose memory keys; item 8). The
-   frontend runs the accessibility fix `db8d307` (since 2026-11-25 01:52
-   UTC). No migration. See item 7, `docs/sessions/2026-11-24.md` and
-   `docs/sessions/2026-11-28.md`.
+   repeat it.
+   - The running app's API is `4d8d15e666be`, from commit `c35f9bc` (schedule
+     eligibility; same model version). It was installed API-only with
+     `docker compose up -d --no-deps api` on 2026-11-28 at 21:14 UTC and
+     keeps the uncommitted Compose memory keys (item 8).
+   - **Roll back the schedule fix alone:** retag
+     `fantasy-basketball-gm-api:pre-schedule-eligibility` (the replaced
+     `455c7a7` image, `sha256:66a3c068…`) as `latest`, then run
+     `docker compose up -d --no-deps api`. No database rollback is needed.
+     Backup: `~/fantasy-gm-pre-schedule-eligibility-20261128T194448Z.dump`.
+     Evidence: `qa-work/2026-11-28-schedule-eligibility/`.
+   - The API it replaced, `ae3a52bf1e8a`, had been recreated by a
+     `docker compose up -d` on 2026-11-28 at 16:45 UTC from the same `8e51670`
+     image (which applied the Compose memory keys).
+   - The frontend runs the accessibility fix `db8d307` (since 2026-11-25
+     01:52 UTC). No migration. See item 7, `docs/sessions/2026-11-24.md` and
+     `docs/sessions/2026-11-28.md`.
    - **How it was deployed:**
      1. A build of the then-uncommitted Phase 9 tree recreated `api` and
         `frontend` at 21:20–21:24 UTC, outside the planned closeout (origin
@@ -314,18 +330,20 @@ may run as a side effect of review or documentation work.
    reason to refresh. If the panel cannot read freshness, wait for the API
    instead of clicking again: a POST that timed out in the browser can still
    start the job once the API catches up (2026-11-15, job `68a294158101`).
-10. **2026-11-28 findings awaiting the user's prioritization decision**
-    (evidence: `docs/sessions/2026-11-28.md`; nothing changes without
-    approval):
-    - **Weekly blind spot (fail-closed):** one non-injury roster player
-      without a weekly value (Yahoo O, no game in 7+ days, IL 3/3) makes
-      every weekly pair CANNOT EVALUATE. This was true on the 2026-11-28
-      snapshot for all three weekly horizons.
-    - **Non-counting games in schedules:** `rebuild_player_schedule` keeps
-      every game with both teams known. The NBA Cup Championship
-      (2026-12-11), which does not count for fantasy, will enter the
-      finalists' window games once its teams are set (after the 2026-12-08
-      semifinals) and the user refreshes.
+10. **2026-11-28 findings** (evidence: `docs/sessions/2026-11-28.md`;
+    nothing changes without approval):
+    - **Weekly blind spot (fail-closed; awaiting a decision, recommended
+      next as read-only research):** one non-injury roster player without a
+      weekly value (Yahoo O, no game in 7+ days, IL 3/3) makes every weekly
+      pair CANNOT EVALUATE. This was true on the 2026-11-28 snapshot for all
+      three weekly horizons, before and after the schedule fix.
+    - **Non-counting games in schedules: RESOLVED** (`c35f9bc`, installed
+      API-only 2026-11-28 21:14 UTC, item 1). Only `002` regular-season
+      games enter `player_schedule` and every window. The NBA Cup
+      Championship (`0062600001`, 2026-12-11) and preseason games are
+      excluded at rebuild and at read time. The rule is in
+      `docs/project-memory.md`. Today's data was unaffected, because the
+      final still has TBD teams.
 
 ## Remaining Evidence Roadmap
 
