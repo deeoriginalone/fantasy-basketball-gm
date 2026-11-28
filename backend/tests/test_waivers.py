@@ -30,7 +30,7 @@ from app.main import app
 from app.services.nba.client import NbaApiClient
 from app.services.yahoo.client import YahooFantasyClient
 from app.services.draft.player_status import status_is_supported
-from schema_support import create_test_schema
+from schema_support import create_test_schema, nba_game_ids
 
 engine = create_async_engine(os.getenv("TEST_DATABASE_URL") or app_engine.url, poolclass=NullPool)
 SessionFactory = async_sessionmaker(engine, expire_on_commit=False)
@@ -259,6 +259,7 @@ def persisted(monkeypatch):
     season = f"{year}-{str(year + 1)[-2:]}"
     earlier = now - timedelta(minutes=1)
     ids = {}
+    upcoming = nba_game_ids(3)
     no_yahoo = AsyncMock(side_effect=AssertionError("Yahoo provider called by waiver read"))
     monkeypatch.setattr(YahooFantasyClient, "get_json", no_yahoo)
     for name in dir(NbaApiClient):
@@ -285,7 +286,7 @@ def persisted(monkeypatch):
                 session.add(NbaTeam(nba_team_id=tid, abbreviation=abbr, full_name=abbr, source_payload={}, imported_at=now))
             await session.flush()
             for offset in range(3):
-                session.add(NbaGame(game_id=f"{suffix}g{offset}", season=season, game_date=today + timedelta(days=offset),
+                session.add(NbaGame(game_id=upcoming[offset], season=season, game_date=today + timedelta(days=offset),
                     home_team_id=team_a if offset < 2 else team_b, away_team_id=team_b if offset < 2 else team_c,
                     game_status="Scheduled", source_payload={}, imported_at=now))
             await session.flush()
@@ -341,7 +342,7 @@ def persisted(monkeypatch):
                             continue
                         session.add(PlayerSchedule(
                             nba_player_id=nba_id,
-                            game_id=f"{suffix}g{offset}",
+                            game_id=upcoming[offset],
                             season=season,
                             game_date=today + timedelta(days=offset),
                             team_id=team_id,
@@ -359,7 +360,8 @@ def persisted(monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, get_session, test_session)
     client = TestClient(app)
     try:
-        yield SimpleNamespace(client=client, league=league_key, team1=team1, team2=team2, ids=ids, no_yahoo=no_yahoo)
+        yield SimpleNamespace(client=client, league=league_key, team1=team1, team2=team2, ids=ids, no_yahoo=no_yahoo,
+            games=upcoming)
     finally:
         client.close()
         async def cleanup():
@@ -369,6 +371,7 @@ def persisted(monkeypatch):
                 await session.execute(delete(PlayerIdentity).where(PlayerIdentity.id.in_(ids.values())))
                 await session.execute(delete(NbaPlayer).where(NbaPlayer.nba_player_id.like(f"{suffix}-%")))
                 await session.execute(delete(NbaGame).where(NbaGame.game_id.like(f"{suffix}%")))
+                await session.execute(delete(NbaGame).where(NbaGame.game_id.in_(upcoming)))
                 await session.execute(delete(NbaTeam).where(NbaTeam.nba_team_id.in_([f"{suffix}a", f"{suffix}b", f"{suffix}c"])))
             await engine.dispose()
         asyncio.run(cleanup())
@@ -1877,8 +1880,7 @@ def test_phase3_schedule_counts_partial_coverage_and_absent_rows_not_zero(persis
     assert unknown["schedule"]["games_remaining"] is None
     async def remove_future_rows():
         async with SessionFactory() as session, session.begin():
-            await session.execute(delete(NbaGame).where(NbaGame.game_id.in_(
-                select(NbaGame.game_id).where(NbaGame.game_id.like(persisted.league.split(".")[-1] + "g%")))))
+            await session.execute(delete(NbaGame).where(NbaGame.game_id.in_(persisted.games)))
         await engine.dispose()
     asyncio.run(remove_future_rows())
     missing = board(persisted, mode="next_7_days")
@@ -1889,6 +1891,86 @@ def test_phase3_schedule_counts_partial_coverage_and_absent_rows_not_zero(persis
         assert row["schedule"]["coverage"] == "UNKNOWN"
         assert row["schedule"]["imported_at"] is None
         assert row["data_quality"]["schedule"]["state"] == "unavailable"
+
+
+def test_a_game_that_does_not_count_adds_nothing_to_any_window_or_the_remaining_schedule(persisted):
+    """2026-11-28 schedule eligibility. Rows the pre-fix rebuild would persist once NBA Cup finalists are known: an NBA
+    Cup Championship (season-type digit 6) today for team A and an unknown-type game tomorrow for team B. Neither
+    counts toward the fantasy regular season, so neither adds a window game, window Yahoo FP or a remaining game
+    (the Phase 9 input). A player whose only row does not count stays UNKNOWN (never zero), and coverage stays PARTIAL."""
+    f = persisted
+    suffix = f.league.split(".")[1]
+    team_a, team_b, team_c = f"{suffix}a", f"{suffix}b", f"{suffix}c"
+    today = datetime.now(timezone.utc).astimezone(WAIVER_TIMEZONE).date()
+    year = today.year if today.month >= 7 else today.year - 1
+    season = f"{year}-{str(year + 1)[-2:]}"
+    final_id = nba_game_ids(1, season_type=6)[0]
+    unknown_id = nba_game_ids(1, season_type=7)[0]
+    team_a_players = [f"{suffix}-{name}" for name in ("guard", "weak", "opponent", "center", "out", "inactive", "unknown")]
+
+    def schedule_row(nba_id, game_id, day, team_id, opponent_id):
+        return PlayerSchedule(nba_player_id=nba_id, game_id=game_id, season=season, game_date=day, team_id=team_id,
+            opponent_team_id=opponent_id, is_home=team_id < opponent_id, game_status="7:00 pm ET", source_payload={},
+            imported_at=datetime.now(timezone.utc))
+
+    async def add_non_counting_rows():
+        async with SessionFactory() as session, session.begin():
+            session.add(NbaGame(game_id=final_id, season=season, game_date=today, home_team_id=team_a, away_team_id=team_c,
+                game_status="7:00 pm ET", imported_at=datetime.now(timezone.utc), source_payload={
+                    "gameLabel": "Emirates NBA Cup", "gameSubLabel": "Championship", "gameSubtype": "in-season-knockout"}))
+            session.add(NbaGame(game_id=unknown_id, season=season, game_date=today + timedelta(days=1), home_team_id=team_b,
+                away_team_id=team_c, game_status="7:00 pm ET", imported_at=datetime.now(timezone.utc), source_payload={}))
+            await session.flush()
+            session.add_all([schedule_row(nba_id, final_id, today, team_a, team_c) for nba_id in team_a_players])
+            session.add(schedule_row(f"{suffix}-star", unknown_id, today + timedelta(days=1), team_b, team_c))
+            # The center's only remaining row is the Championship: no counting game is known for him.
+            await session.execute(delete(PlayerSchedule).where(PlayerSchedule.nba_player_id == f"{suffix}-center",
+                PlayerSchedule.game_id.in_(f.games)))
+        await engine.dispose()
+
+    async def remove_non_counting_games():
+        async with SessionFactory() as session, session.begin():
+            await session.execute(delete(NbaGame).where(NbaGame.game_id.in_([final_id, unknown_id])))
+        await engine.dispose()
+
+    asyncio.run(add_non_counting_rows())
+    try:
+        for mode in ("this_week", "next_7_days", "next_14_days", "ros"):
+            result = board(f, mode=mode)
+            window_end = date.fromisoformat(result["candidates"][0]["schedule"]["window_end"])
+            rows = {row["player_name"]: row for row in [*result["candidates"], *result["roster"]]}
+            counting_a = sum(day <= window_end for day in (today, today + timedelta(days=1)))
+            counting_b = sum(day <= window_end for day in (today, today + timedelta(days=1), today + timedelta(days=2)))
+            for name, games, remaining in (("guard", counting_a, 2), ("weak", counting_a, 2), ("star", counting_b, 3)):
+                schedule = rows[name]["schedule"]
+                assert (schedule["games_remaining"], schedule["rest_of_season_games"]) == (games, remaining), (mode, name)
+                assert (schedule["next_7_days_games"], schedule["next_14_days_games"]) == (remaining, remaining), (mode, name)
+                assert schedule["coverage"] == "PARTIAL" and schedule["diagnostic_reason"] == "SCHEDULE_ROWS_PRESENT"
+            center = rows["center"]["schedule"]
+            assert center["games_remaining"] is None and center["rest_of_season_games"] is None, mode
+            assert (center["coverage"], center["diagnostic_reason"]) == ("UNKNOWN", "NO_PLAYER_SCHEDULE_ROWS"), mode
+        # Window Yahoo FP (Phase 7) and the drop's remaining games (Phase 9) read the same counting schedule on the
+        # impact and Compare a Specific Drop surfaces.
+        weak = f.ids["weak"]
+        impact = f.client.get(f"/api/v1/waivers/{f.ids['star']}/impact",
+            params={"league_key": f.league, "team_key": f.team1, "drop_player_id": weak, "mode": "next_7_days"})
+        assert impact.status_code == 200, impact.text
+        compare_view = f.client.get("/api/v1/waivers/replacements", params={"league_key": f.league, "team_key": f.team1,
+            "drop_player_id": weak, "mode": "next_7_days"})
+        assert compare_view.status_code == 200, compare_view.text
+        compare_view = compare_view.json()
+        explained = next(row for row in compare_view["candidates"] if row["player_id"] == f.ids["star"])
+        for explanation in (impact.json()["comparison"]["explanation"], explained["comparison"]["explanation"]):
+            assert (explanation["add_games"], explanation["drop_games"]) == (3, 2)
+            add_value, drop_value = explanation["add_production"]["value"], explanation["drop_production"]["value"]
+            assert explanation["add_window_points"] == round(add_value * 3, 1)
+            assert explanation["drop_window_points"] == round(drop_value * 2, 1)
+            check = explanation["permanent_drop"]
+            assert check is None or (check["drop_rest_of_season_games"], check["drop_window_games"],
+                check["drop_games_after_window"]) == (2, 2, 0)
+        assert next(row for row in compare_view["roster"] if row["player_id"] == weak)["schedule"]["rest_of_season_games"] == 2
+    finally:
+        asyncio.run(remove_non_counting_games())
 
 
 def test_schedule_resolution_distinguishes_mapping_rows_freshness_and_windows():

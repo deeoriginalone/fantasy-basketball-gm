@@ -27,7 +27,7 @@ from app.features.waivers.router import router as waivers_router
 from app.services.nba import importer as nba_importer
 from app.services.nba.client import NbaDataSourceError
 from app.services.yahoo.auth import YahooAuthService
-from schema_support import create_test_schema
+from schema_support import create_test_schema, nba_game_ids
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not TEST_DATABASE_URL, reason="Set TEST_DATABASE_URL for refresh orchestration tests")
@@ -50,6 +50,7 @@ class World:
         self.practice_key = f"yahoo-mock-practice.{self.suffix}"
         self.abbr, self.away_abbr = f"H{self.suffix[:6]}".upper(), f"A{self.suffix[:6]}".upper()
         self.home_id, self.away_id = f"{self.suffix}h", f"{self.suffix}a"
+        self.game_ids = nba_game_ids(8)
         self.players: dict[str, dict] = {}
         self.rosters: dict[str, list[tuple[str, str]]] = {self.manager: [], self.rival: [], self.third: []}
         for index, (slot, positions) in enumerate(NORMAL):
@@ -161,7 +162,8 @@ class FixtureNba:
 
     def _games(self) -> list[tuple[str, date]]:
         w = self.world
-        return [(f"{w.suffix}g{offset + 9}", w.today + timedelta(days=offset)) for offset in (-7, -5, -3, -1, 1, 2, 4, 6)]
+        return [(game_id, w.today + timedelta(days=offset))
+            for game_id, offset in zip(w.game_ids, (-7, -5, -3, -1, 1, 2, 4, 6))]
 
     def fetch_schedule(self, season: str) -> list[dict]:
         self._call("schedule")
@@ -229,7 +231,7 @@ def harness(monkeypatch):
         async with sessions() as session, session.begin():
             nba_ids = [row["nba_id"] for row in world.players.values() if row["nba_id"]]
             await session.execute(delete(NbaPlayer).where(NbaPlayer.nba_player_id.in_(nba_ids)))
-            await session.execute(delete(NbaGame).where(NbaGame.game_id.like(f"{world.suffix}g%")))
+            await session.execute(delete(NbaGame).where(NbaGame.game_id.in_(world.game_ids)))
             await session.execute(delete(NbaTeam).where(NbaTeam.nba_team_id.in_([world.home_id, world.away_id])))
             for key in (world.league_key, world.practice_key):
                 await session.execute(delete(League).where(League.league_key == key))
@@ -261,9 +263,9 @@ async def nba_stamps(sessions, world):
     async with sessions() as session:
         return {
             "teams": sorted((await session.scalars(select(NbaTeam.imported_at).where(NbaTeam.nba_team_id.in_([world.home_id, world.away_id])))).all()),
-            "games": sorted((await session.scalars(select(NbaGame.imported_at).where(NbaGame.game_id.like(f"{world.suffix}g%")))).all()),
-            "logs": await session.scalar(select(func.count()).select_from(PlayerGameLog).where(PlayerGameLog.game_id.like(f"{world.suffix}g%"))),
-            "log_stamps": sorted(set((await session.scalars(select(PlayerGameLog.imported_at).where(PlayerGameLog.game_id.like(f"{world.suffix}g%")))).all())),
+            "games": sorted((await session.scalars(select(NbaGame.imported_at).where(NbaGame.game_id.in_(world.game_ids)))).all()),
+            "logs": await session.scalar(select(func.count()).select_from(PlayerGameLog).where(PlayerGameLog.game_id.in_(world.game_ids))),
+            "log_stamps": sorted(set((await session.scalars(select(PlayerGameLog.imported_at).where(PlayerGameLog.game_id.in_(world.game_ids)))).all())),
             "stats": sorted(set((await session.scalars(select(NbaPlayerSeasonStats.imported_at).where(NbaPlayerSeasonStats.season == world.season))).all())),
         }
 

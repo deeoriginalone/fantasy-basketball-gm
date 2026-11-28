@@ -141,6 +141,7 @@ from app.services.draft.player_status import (
     yahoo_status_reason,
 )
 from app.services.draft.utility import _maximum_slot_matching
+from app.services.nba.game_eligibility import fantasy_regular_season_game
 from app.services.nba.player_importer import _name_key
 from app.services.yahoo.normalization import extract_yahoo_records, _merge_settings, normalize_yahoo_settings
 
@@ -2483,16 +2484,19 @@ async def load_context(session: AsyncSession, league_key: str, team_key: str, mo
             nba_players_by_name[key].append(row)
     # Only the columns the schedule resolver needs, and only rows near the selected window; the
     # season-wide row count and oldest import per player come from one aggregate query. Loading
-    # every season row as an ORM object with its JSON payload dominated read latency.
+    # every season row as an ORM object with its JSON payload dominated read latency. Every schedule
+    # query counts only games that count toward the fantasy regular season (game_eligibility), so
+    # window games, window Yahoo FP, remaining games and daily slate sizes share one definition.
     schedule_end = max(window_end, today + timedelta(days=13))
     status_text = func.lower(func.coalesce(PlayerSchedule.game_status, ""))
     schedulable = and_(~status_text.contains("postpon"), ~status_text.contains("cancel"), ~status_text.contains("final"))
+    counting = fantasy_regular_season_game(PlayerSchedule.game_id)
     schedule_rows = (await session.execute(select(
         PlayerSchedule.nba_player_id, PlayerSchedule.game_date,
         PlayerSchedule.opponent_team_id, PlayerSchedule.game_status,
     ).where(
         PlayerSchedule.nba_player_id.in_(nba_ids), PlayerSchedule.season == season,
-        PlayerSchedule.game_date >= today, PlayerSchedule.game_date <= schedule_end, schedulable,
+        PlayerSchedule.game_date >= today, PlayerSchedule.game_date <= schedule_end, schedulable, counting,
     ).order_by(PlayerSchedule.game_date, PlayerSchedule.game_id))).all()
     schedules_by_id: dict[str, list[Any]] = defaultdict(list)
     for row in schedule_rows:
@@ -2506,11 +2510,12 @@ async def load_context(session: AsyncSession, league_key: str, team_key: str, mo
             func.max(PlayerSchedule.imported_at).label("newest_import"),
             func.count().filter(and_(PlayerSchedule.game_date >= today, PlayerSchedule.game_date <= season_end,
                 schedulable)).label("remaining"),
-        ).where(PlayerSchedule.nba_player_id.in_(nba_ids), PlayerSchedule.season == season)
+        ).where(PlayerSchedule.nba_player_id.in_(nba_ids), PlayerSchedule.season == season, counting)
         .group_by(PlayerSchedule.nba_player_id))).all()
     }
     games = list((await session.scalars(select(NbaGame).where(
         NbaGame.season == season, NbaGame.game_date >= today, NbaGame.game_date <= window_end,
+        fantasy_regular_season_game(NbaGame.game_id),
     ).order_by(NbaGame.game_date, NbaGame.game_id))).all())
     games = [row for row in games if not any(word in (row.game_status or "").lower() for word in ("postpon", "cancel", "final"))]
     daily_games = Counter(row.game_date for row in games)

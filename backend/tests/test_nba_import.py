@@ -22,7 +22,7 @@ from app.features.players.models import PlayerIdentity
 from app.main import app
 from app.services.nba.game_logs import import_game_logs
 from app.services.nba.importer import import_nba_data
-from schema_support import create_test_schema
+from schema_support import create_test_schema, nba_game_ids
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
@@ -45,7 +45,9 @@ def test_nba_import_is_idempotent_and_preserves_yahoo_identity() -> None:
     log_only_player_id = f"nba-{suffix}-log-only"
     team_one_id = f"team-{suffix}-1"
     team_two_id = f"team-{suffix}-2"
-    game_id = f"game-{suffix}"
+    game_id, tbd_game_id = nba_game_ids(2)
+    # A preseason game against a non-NBA club: its away team never resolves.
+    external_game_id = nba_game_ids(1, season_type=1)[0]
     yahoo_ids = [f"yahoo-{suffix}-{index}" for index in range(1, 5)]
 
     class FixtureNbaSource:
@@ -82,14 +84,14 @@ def test_nba_import_is_idempotent_and_preserves_yahoo_identity() -> None:
                 "awayTeam_teamId": team_two_id,
             }
             tbd_game = {
-                "gameId": f"{game_id}-tbd",
+                "gameId": tbd_game_id,
                 "gameDateEst": "2026-12-04T00:00:00Z",
                 "gameStatusText": "TBD",
                 "homeTeam_teamId": 0,
                 "awayTeam_teamId": 0,
             }
             external_opponent_game = {
-                "gameId": f"{game_id}-external",
+                "gameId": external_game_id,
                 "gameDateEst": "2026-10-11T00:00:00Z",
                 "gameStatusText": "Final",
                 "homeTeam_teamId": team_one_id,
@@ -245,10 +247,10 @@ def test_nba_import_is_idempotent_and_preserves_yahoo_identity() -> None:
                 assert mapped.yahoo_player_id == yahoo_ids[0]
                 assert all(identity.nba_player_id is None for identity in ambiguous)
                 assert log_only_identity.nba_player_id == log_only_player_id
-                tbd_game = await session.get(NbaGame, f"{game_id}-tbd")
+                tbd_game = await session.get(NbaGame, tbd_game_id)
                 assert tbd_game is not None
                 assert tbd_game.home_team_id is None and tbd_game.away_team_id is None
-                external_game = await session.get(NbaGame, f"{game_id}-external")
+                external_game = await session.get(NbaGame, external_game_id)
                 assert external_game is not None and external_game.away_team_id is None
                 assert external_game.source_payload["awayTeam_teamId"] == "50015"
         finally:
@@ -257,7 +259,7 @@ def test_nba_import_is_idempotent_and_preserves_yahoo_identity() -> None:
                     await session.execute(delete(PlayerGameLog).where(PlayerGameLog.nba_player_id.in_([player_one_id, player_two_id, player_three_id, log_only_player_id])))
                     await session.execute(delete(PlayerSchedule).where(PlayerSchedule.nba_player_id.in_([player_one_id, player_two_id, player_three_id, log_only_player_id])))
                     await session.execute(delete(NbaPlayerSeasonStats).where(NbaPlayerSeasonStats.nba_player_id.in_([player_one_id, player_two_id, player_three_id, log_only_player_id])))
-                    await session.execute(delete(NbaGame).where(NbaGame.game_id.in_([game_id, f"{game_id}-tbd", f"{game_id}-external"])))
+                    await session.execute(delete(NbaGame).where(NbaGame.game_id.in_([game_id, tbd_game_id, external_game_id])))
                     await session.execute(delete(NbaPlayer).where(NbaPlayer.nba_player_id.in_([player_one_id, player_two_id, player_three_id, log_only_player_id])))
                     await session.execute(delete(NbaTeam).where(NbaTeam.nba_team_id.in_([team_one_id, team_two_id])))
                     await session.execute(delete(PlayerIdentity).where(PlayerIdentity.yahoo_player_id.in_(yahoo_ids)))
@@ -329,7 +331,7 @@ def test_full_nba_import_over_parameter_limit_commits_every_row_with_current_tim
     suffix = uuid4().hex[:8]
     season, as_of = "2391-92", date(2391, 12, 1)
     home_id, away_id = f"fh-{suffix}", f"fa-{suffix}"
-    game_ids = [f"fg-{suffix}-{index}" for index in range(64)]
+    *game_ids, next_game_id = nba_game_ids(65)
     player_ids = [f"fp-{suffix}-{index}" for index in range(65)]
 
     class LargeSource:
@@ -344,7 +346,7 @@ def test_full_nba_import_over_parameter_limit_commits_every_row_with_current_tim
         def fetch_schedule(self, requested):
             return [{"gameId": game_id, "gameDateEst": f"{(as_of - timedelta(days=index % 20)).isoformat()}T00:00:00Z",
                 "gameStatusText": "Final", "homeTeam_teamId": home_id, "awayTeam_teamId": away_id}
-                for index, game_id in enumerate(game_ids)] + [{"gameId": f"fg-{suffix}-next", "gameStatusText": "Scheduled",
+                for index, game_id in enumerate(game_ids)] + [{"gameId": next_game_id, "gameStatusText": "Scheduled",
                 "gameDateEst": f"{(as_of + timedelta(days=1)).isoformat()}T00:00:00Z", "homeTeam_teamId": home_id,
                 "awayTeam_teamId": away_id}]
 
@@ -384,9 +386,9 @@ def test_full_nba_import_over_parameter_limit_commits_every_row_with_current_tim
             assert datetime.now(timezone.utc) - second.imported_at < timedelta(minutes=5)
             assert first.latest_game_date == as_of
             async with session_factory() as session:
-                logs = await session.scalar(select(func.count()).select_from(PlayerGameLog).where(PlayerGameLog.game_id.like(f"fg-{suffix}-%")))
+                logs = await session.scalar(select(func.count()).select_from(PlayerGameLog).where(PlayerGameLog.game_id.in_(game_ids)))
                 assert logs == 64 * 65, "repeated imports neither duplicate nor omit logs"
-                assert await stamped(session, PlayerGameLog, second.imported_at, PlayerGameLog.game_id.like(f"fg-{suffix}-%")) == logs
+                assert await stamped(session, PlayerGameLog, second.imported_at, PlayerGameLog.game_id.in_(game_ids)) == logs
                 assert await stamped(session, NbaPlayerSeasonStats, second.imported_at, NbaPlayerSeasonStats.season == season) == 65
                 # Rebuilt from games on or after as_of: four logged games dated as_of plus the next game.
                 assert await stamped(session, PlayerSchedule, second.imported_at, PlayerSchedule.season == season) == second.player_schedule_entries == 65 * 5
@@ -396,8 +398,103 @@ def test_full_nba_import_over_parameter_limit_commits_every_row_with_current_tim
             event.remove(engine.sync_engine, "before_cursor_execute", measure)
             async with session_factory() as session, session.begin():
                 await session.execute(delete(NbaPlayer).where(NbaPlayer.nba_player_id.in_(player_ids)))
-                await session.execute(delete(NbaGame).where(NbaGame.game_id.like(f"fg-{suffix}-%")))
+                await session.execute(delete(NbaGame).where(NbaGame.game_id.in_([*game_ids, next_game_id])))
                 await session.execute(delete(NbaTeam).where(NbaTeam.nba_team_id.in_([home_id, away_id])))
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+# --- 2026-11-28: only games that count toward the fantasy regular season enter player schedules ----------------------
+# Source contract (persisted evidence): the NBA game ID is league "00" + season-type digit + season year + game number.
+# The digit leads the NBA's own SEASON_ID and matches the season type requested for every persisted game log
+# (Pre Season 1, Regular Season 2). The ScheduleLeagueV2 labels are display text: the NBA Cup Championship and the
+# Cup semifinals share gameLabel and gameSubtype. Emirates NBA Cup group and knockout games are regular-season games
+# (digit 2); the Cup Championship (digit 6) does not count toward regular-season statistics or Yahoo fantasy.
+CUP = {"gameLabel": "Emirates NBA Cup"}
+SCHEDULE_GAME_TYPES = [
+    # (case, season-type digit or explicit ID, payload labels, counts toward the fantasy regular season)
+    ("A regular season", 2, {}, True),
+    ("B NBA Cup group stage", 2, {**CUP, "gameSubLabel": "East Group A", "gameSubtype": "in-season"}, True),
+    ("C NBA Cup semifinal", 2, {**CUP, "gameSubLabel": "Semifinal", "gameSubtype": "in-season-knockout"}, True),
+    ("D NBA Cup Championship", 6, {**CUP, "gameSubLabel": "Championship", "gameSubtype": "in-season-knockout"}, False),
+    ("E preseason", 1, {"gameLabel": "Preseason"}, False),
+    ("F play-in", 5, {}, False),
+    ("G playoffs", 4, {}, False),
+    ("H unknown season-type digit", 7, {}, False),
+    ("H not an NBA game ID", "fixture-game", {}, False),
+]
+
+
+@pytest.mark.skipif(not TEST_DATABASE_URL, reason="Set TEST_DATABASE_URL to an isolated PostgreSQL test database")
+def test_only_regular_season_games_enter_player_schedule() -> None:
+    """A game with both teams known enters player_schedule only when it counts toward the fantasy regular season;
+    the labels never decide it (the Championship carries the same Cup label and subtype as the semifinal)."""
+    from app.services.nba.schedules import rebuild_player_schedule
+
+    suffix = uuid4().hex[:8]
+    year = 2400 + int(suffix, 16) % 500
+    season, as_of = f"{year}-{(year + 1) % 100:02d}", date(year, 12, 1)
+    home_id, away_id = f"sh-{suffix}", f"sa-{suffix}"
+    player_ids = [f"sp-{suffix}-home", f"sp-{suffix}-away"]
+    games = {case: (f"{marker}-{suffix}" if isinstance(marker, str) else nba_game_ids(1, season_type=marker)[0], payload,
+        counts) for case, marker, payload, counts in SCHEDULE_GAME_TYPES}
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def scenario() -> tuple[int, set[str]]:
+        async with engine.begin() as connection:
+            await create_test_schema(connection)
+        try:
+            async with session_factory() as session, session.begin():
+                session.add_all([NbaTeam(nba_team_id=home_id, abbreviation=f"H{suffix[:6]}", full_name="Home", source_payload={}),
+                    NbaTeam(nba_team_id=away_id, abbreviation=f"A{suffix[:6]}", full_name="Away", source_payload={})])
+                await session.flush()
+                session.add_all([NbaPlayer(nba_player_id=player_ids[0], player_name="Home Player", team_id=home_id, source_payload={}),
+                    NbaPlayer(nba_player_id=player_ids[1], player_name="Away Player", team_id=away_id, source_payload={})])
+                session.add_all([NbaGame(game_id=game_id, season=season, game_date=as_of + timedelta(days=index),
+                    game_status="7:00 pm ET", home_team_id=home_id, away_team_id=away_id, source_payload=payload)
+                    for index, (game_id, payload, _) in enumerate(games.values())])
+                await session.flush()
+                entries = await rebuild_player_schedule(session, season, as_of)
+            async with session_factory() as session:
+                scheduled = set((await session.scalars(select(PlayerSchedule.game_id).where(PlayerSchedule.season == season))).all())
+            return entries, scheduled
+        finally:
+            async with session_factory() as session, session.begin():
+                await session.execute(delete(NbaPlayer).where(NbaPlayer.nba_player_id.in_(player_ids)))
+                await session.execute(delete(NbaGame).where(NbaGame.game_id.in_([game_id for game_id, _, _ in games.values()])))
+                await session.execute(delete(NbaTeam).where(NbaTeam.nba_team_id.in_([home_id, away_id])))
+            await engine.dispose()
+
+    entries, scheduled = asyncio.run(scenario())
+    counting = {game_id for game_id, _, counts in games.values() if counts}
+    assert {case for case, (game_id, _, _) in games.items() if game_id in scheduled} == {
+        case for case, (_, _, counts) in games.items() if counts}
+    assert scheduled == counting and entries == 2 * len(counting), "both teams' players get exactly the counting games"
+
+
+@pytest.mark.skipif(not TEST_DATABASE_URL, reason="Set TEST_DATABASE_URL to an isolated PostgreSQL test database")
+def test_fantasy_regular_season_rule_is_one_definition_in_python_and_sql() -> None:
+    """Persistence filters in Python and the Waiver Center filters in SQL; both read the same rule, and anything
+    that is not a regular-season NBA game ID (including unknown types and malformed IDs) fails closed."""
+    from sqlalchemy import String, literal
+
+    from app.services.nba.game_eligibility import counts_for_fantasy_regular_season, fantasy_regular_season_game
+
+    cases = [(nba_game_ids(1, season_type=marker)[0] if isinstance(marker, int) else marker, counts)
+        for _, marker, _, counts in SCHEDULE_GAME_TYPES]
+    cases += [("0022600001", True), ("0062600001", False), ("002260000", False), ("00226000011", False),
+        ("1022600001", False), (" 0022600001", False), ("0022600001 ", False), ("0022600001\n", False), ("", False),
+        (None, False)]
+    assert [counts_for_fantasy_regular_season(game_id) for game_id, _ in cases] == [counts for _, counts in cases]
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+
+    async def in_sql() -> list[bool]:
+        async with engine.connect() as connection:
+            results = [bool(await connection.scalar(select(fantasy_regular_season_game(literal(game_id, String)))))
+                for game_id, _ in cases]
+        await engine.dispose()
+        return results
+
+    assert asyncio.run(in_sql()) == [counts for _, counts in cases]

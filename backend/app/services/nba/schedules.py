@@ -1,3 +1,4 @@
+import logging
 from datetime import date, datetime
 from typing import Any
 
@@ -8,6 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import BULK_INSERT_BATCH_SIZE, batched
 from app.features.nba.models import NbaGame, NbaPlayer, NbaTeam, PlayerSchedule
+from app.services.nba.game_eligibility import counts_for_fantasy_regular_season, unrecognized_game_type
+
+logger = logging.getLogger(__name__)
 
 
 def _text(value: Any) -> str | None:
@@ -67,9 +71,16 @@ async def rebuild_player_schedule(
     season: str,
     as_of: date,
 ) -> int:
+    """Rebuild the season's player schedules from `as_of` on. Only games that count toward the fantasy regular season
+    enter them (`game_eligibility`); `nba_games` keeps every game the source returned."""
     games = list((await session.scalars(
         select(NbaGame).where(NbaGame.season == season).order_by(NbaGame.game_date, NbaGame.game_id)
     )).all())
+    unrecognized = sorted(game.game_id for game in games if unrecognized_game_type(game.game_id))
+    if unrecognized:
+        logger.warning("NBA schedule %s: %d game(s) with an unrecognized game type excluded from player schedules "
+            "(fail closed), e.g. %s", season, len(unrecognized), ", ".join(unrecognized[:3]))
+    games = [game for game in games if counts_for_fantasy_regular_season(game.game_id)]
     players = list((await session.execute(select(NbaPlayer.nba_player_id, NbaPlayer.team_id))).all())
     player_rows = []
     for nba_player_id, team_id in players:
