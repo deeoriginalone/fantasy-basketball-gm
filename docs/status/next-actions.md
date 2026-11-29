@@ -127,7 +127,7 @@ may run as a side effect of review or documentation work.
    it. Phase 9 below remains the recommendation foundation.
    - The running API is `c28853e4c795` (image `sha256:f3be11766dfb…`) and the
      frontend `8975994da195` (`sha256:f3f4b9c0e1e6…`). The API keeps the
-     uncommitted Compose memory keys (item 8).
+     Compose memory keys, committed on 2026-11-29 (item 8).
    - **Rollback:** retag `fantasy-basketball-gm-api:pre-phase10` (the
      replaced `c35f9bc` image, `sha256:a6e43f9f…`) and
      `fantasy-basketball-gm-frontend:pre-phase10` (the replaced `db8d307`
@@ -320,16 +320,16 @@ may run as a side effect of review or documentation work.
       exist: K = 2 is observationally supported on the 2026-27 games so far
       (the data cannot separate K = 1–4 for fantasy-relevant players), so
       re-run the read-only backtest later in the season.
-8. **Host capacity.** The 7.3 GB shared host swaps under load; waiver reads
-   then stall for minutes, nginx returns 504 at 60 s, and a new database
-   connection can hit asyncpg's 60 s connect timeout (one 500 during the
-   2026-11-14 patch acceptance). After an idle period the API itself is
-   swapped out: at the Phase-6 baseline (21:19 UTC) health took 12 s and three
-   reads returned 504 until it paged back in.
+8. **Host capacity.** Until 2026-11-28 the shared host (then 7.3 GB of RAM)
+   swapped under load; waiver reads then stalled for minutes, nginx returned
+   504 at 60 s, and a new database connection could hit asyncpg's 60 s
+   connect timeout (one 500 during the 2026-11-14 patch acceptance). After an
+   idle period the API itself was swapped out: at the Phase-6 baseline (21:19
+   UTC) health took 12 s and three reads returned 504 until it paged back in.
    - During the cleanup's mobile acceptance (2026-11-15 03:04-03:32 UTC) the
      API stopped answering for 28 minutes. The system disk is a single
-     rotational laptop drive that also holds the 4 GB swap file; it ran at
-     85% utilization on about 114 random reads/s.
+     rotational laptop drive that then also held the 4 GB swap file; it ran
+     at 85% utilization on about 114 random reads/s.
    - The API kept computing heavy reads whose clients had already gone (nginx
      504, browser timeouts), so the backlog grew. Restarting only the `api`
      container (same image, no data involved) restored it.
@@ -338,21 +338,29 @@ may run as a side effect of review or documentation work.
      caused 78,229 API major faults with the disk at 93-98%. Abandoned reads
      ran for up to 472 s, and the pool filled, so new connects timed out
      (500). One normal desktop page load reproduced it at 12:10 UTC.
-   - Add memory, move services or put swap on faster storage, or give the
-     `api` container a no-swap memory limit. Do not raise proxy or connect
-     timeouts to hide it. Bounding concurrent heavy waiver reads and stopping
-     work for disconnected clients are deployed (2026-11-15 14:50 UTC, item
-     4); they bound the damage, but the host constraint itself remains.
+   - The options were to add memory, move services, put swap on faster
+     storage or give the `api` container a no-swap memory limit. Do not raise
+     proxy or connect timeouts to hide a slow host. Bounding concurrent heavy
+     waiver reads and stopping work for disconnected clients are deployed
+     (2026-11-15 14:50 UTC, item 4); they bound the damage.
    - **2026-11-28 (host work):** swap moved to an 8 GiB file on a USB 3 SSD
      (`vm.swappiness` 10), and the `api` service runs without swap (1.5 GB
      limit, 512 MB reservation). A first read after 4.5 h idle took 8.98 s
      (52.8 s that morning), and the re-verification saw 0 kB API swap and
-     4.6–9.6 s warm reads.
-     - **Open decision:** commit the `docker-compose.yml` memory keys (still
-       uncommitted) so a checkout or rebuild cannot silently drop them.
-     - PostgreSQL data stays on the rotational disk, and 16 GB RAM remains
-       the larger fix. Record:
-       `qa-work/2026-11-28-swap-infra/CURRENT_STATE_AND_ROLLBACK.md`.
+     4.6–9.6 s warm reads. Record:
+     `qa-work/2026-11-28-swap-infra/CURRENT_STATE_AND_ROLLBACK.md`.
+   - **2026-11-29: DONE.** The `api` memory controls (1536 MiB limit,
+     512 MiB reservation, no swap) are committed in `docker-compose.yml`, so
+     a checkout or rebuild keeps them. The swap file and `system.slice`
+     `MemoryLow=512M` stay host-only settings. The host now has 16 GB of RAM
+     (2 × 8 GB, the board maximum; verified read-only:
+     `qa-work/2026-11-29-ram-upgrade-verification/`).
+   - **Still open (decisions only):**
+     - PostgreSQL data stays on the rotational disk. Move it to SSD storage
+       if cold reads or other services' disk load start to hurt.
+     - The host is shared with other services.
+     - Memory and I/O pressure need monitoring (Prometheus with
+       node-exporter and cAdvisor on `:9090`).
 9. **Later refreshes** are user-initiated from `/waivers` when the panel
    reports stale sources (Yahoo after 24 hours, NBA after 7 days). Never call
    the individual import routes or refresh as a side effect. An API restart or

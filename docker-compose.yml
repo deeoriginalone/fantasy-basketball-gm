@@ -16,6 +16,11 @@ services:
   api:
     build:
       context: ./backend
+    # Keep the API resident in RAM: memswap_limit == mem_limit disables swap for this
+    # container (cgroup v2 memory.swap.max=0); mem_reservation sets memory.low.
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    mem_reservation: 512m
     volumes:
       - ./scripts/yahoo-observer:/opt/court-iq-observer:ro
     environment:

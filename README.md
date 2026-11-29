@@ -74,11 +74,15 @@ See the [gated follow-ups](docs/status/next-actions.md).
   the API heavy-read admission 2026-11-15 14:50 UTC. Provider refresh stays
   user-initiated. The Waiver Center is PC-only: browser acceptance runs at
   desktop 1440 × 1000, with the mobile tests kept but not required. The
-  shared 7.3 GB host remains a capacity limit. Since 2026-11-28 its swap is
-  an 8 GiB file on a USB 3 SSD (`vm.swappiness` 10), and the `api` service
-  is memory-limited without swap (1.5 GB limit, 512 MB reservation), so the
-  API itself is no longer paged out; PostgreSQL data still sits on the
-  rotational disk.
+  `api` service's memory controls are committed in `docker-compose.yml`: a
+  1536 MiB hard limit, a 512 MiB reservation and no swap (`memswap_limit`
+  equals `mem_limit`), so the API itself is not paged out. Two settings
+  live only on the host, outside the repository: swap is an 8 GiB file on a
+  USB 3 SSD (`vm.swappiness` 10, since 2026-11-28), and `system.slice` has
+  `MemoryLow=512M`, which the reservation needs. The host is shared with
+  other services and has 16 GB of RAM since 2026-11-29 (the board maximum;
+  it had 7.3 GB), so memory remains a fixed, shared budget, and PostgreSQL
+  data still sits on the rotational disk.
 - **Yahoo Mock Practice:** one-time Windows observer install/pair, then join a
   12-team Yahoo mock, paste its draft URL, and Connect. Verified rounds and
   manager slot are required. Observations pass through the

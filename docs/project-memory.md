@@ -1089,17 +1089,19 @@
 - NBA imports precede metric recomputation; ordinary reads/calculations use
   persisted inputs. The 600-second proxy timeout is scoped to the exact
   NBA-import route, not all APIs; every other `/api/` request is cut off at
-  60 seconds (504) by the frontend nginx proxy. After an idle period the API
-  process is swapped out and its first heavy waiver reads can 504 until it
-  pages back in (2026-11-14 Phase-6 baseline); retry once warm, never raise
-  the timeout, and never treat it as a product defect.
+  60 seconds (504) by the frontend nginx proxy. Before the API's no-swap
+  limit (2026-11-28) an idle API process was swapped out and its first heavy
+  waiver reads could 504 until it paged back in (2026-11-14 Phase-6
+  baseline). If a heavy read times out, retry once, never raise the timeout,
+  and never treat it as a product defect.
 - **2026-11-15 incident (proven):** the idle API sat ~93% in swap (the swap
-  file is on the single rotational system disk). One normal desktop page load
-  sends refresh status, board and best moves at once. Paging back in ran at
-  about 230 major faults/s: refresh status hit its 30 s client limit, board
-  and best moves got 504, and the deployed API kept computing the abandoned
-  reads for up to 472 s. While paging, its single event loop froze, the
-  5-connection pool filled and new asyncpg connects timed out (500).
+  file was then on the single rotational system disk). One normal desktop
+  page load sends refresh status, board and best moves at once. Paging back
+  in ran at about 230 major faults/s: refresh status hit its 30 s client
+  limit, board and best moves got 504, and the deployed API kept computing
+  the abandoned reads for up to 472 s. While paging, its single event loop
+  froze, the 5-connection pool filled and new asyncpg connects timed out
+  (500).
   - Never stack heavy reads on a slow API: no retries, reloads, horizon
     switches, REFRESH clicks or parallel acceptance.
   - Before heavy validation, check the API's `VmSwap` (`/proc/<pid>/status`)
@@ -1115,16 +1117,28 @@
     (2026-11-15 14:50 UTC; rollback tag
     `fantasy-basketball-gm-api:pre-waiver-reliability`, which now predates
     Phases 7, 7.1 and 8 and must not be used to roll back a later release).
-    It bounds the damage
-    from overlapping and abandoned reads but does not fix the host.
-    Keeping the API resident (more RAM, swap off the rotational disk, or a
-    no-swap limit for the `api` container) remains the infrastructure fix.
-    Applied 2026-11-28 (host work, not a release): swap moved to an 8 GiB
-    file on a USB 3 SSD with `vm.swappiness` 10, and the `api` service runs
-    without swap (`mem_limit`/`memswap_limit` 1536m, `mem_reservation`
-    512m, plus `system.slice` `MemoryLow`); see the current-state report.
-    PostgreSQL data stays on the rotational disk and 7.3 GB RAM remains the
-    limit, so warm heavy reads still take about 5–9 s.
+    It bounds the damage from overlapping and abandoned reads but does not
+    fix the host; keeping the API resident does (next bullet).
+- **API memory controls (committed in `docker-compose.yml`, `api` only):**
+  - `mem_limit: 1536m` is the hard limit, `mem_reservation: 512m` becomes
+    the cgroup `memory.low`, and `memswap_limit: 1536m` (equal to the limit)
+    disables container swap (`memory.swap.max` 0). Do not use
+    `mem_swappiness`: Docker discards it on this cgroup v2 host.
+  - Never remove or loosen these keys in a Compose edit, rebuild or
+    deployment without explicit review, and do not add memory limits to
+    `db`, `frontend` or `caddy` without evidence that they need them.
+  - Two related settings are host-level and live outside the repository:
+    the swap file (8 GiB on a USB 3 SSD at `/mnt/ssd`, `vm.swappiness` 10;
+    the old `/swap.img` on the rotational disk is disabled but kept) and
+    `system.slice` `MemoryLow=512M`. The reservation protects nothing
+    without the slice setting, because a child's `memory.low` is capped by
+    its parent's.
+  - After any API recreate, confirm that its cgroup shows `memory.max`
+    1536 MiB, `memory.low` 512 MiB and `memory.swap.max` 0.
+  - PostgreSQL data stays on the rotational disk, and the host is shared
+    (16 GB of RAM since 2026-11-29, the board maximum). The no-swap limit
+    keeps the API resident; it does not make cold disk reads fast or remove
+    the need to watch memory and I/O pressure.
 - **API-only deployments:**
   - Identify the running image by the container's `ImageManifestDescriptor`
     and `docker image inspect --platform linux/amd64 <tag>`, because recorded

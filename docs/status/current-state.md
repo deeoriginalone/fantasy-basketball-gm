@@ -7,14 +7,19 @@ unknown value cancels from each exact pair that keeps him. Evidence (local,
 untracked): `qa-work/2026-11-28-exact-pair-delta-phase10/`. Details are in
 `docs/sessions/2026-11-28.md`.
 
+**Infrastructure (2026-11-29, no application change):** the `api` memory
+controls are now committed in `docker-compose.yml`; see the
+[infrastructure closeout](#infrastructure-closeout-api-memory-controls-committed-2026-11-29).
+
 - **Install:** `docker compose up -d --no-deps api frontend` at
   08:29:33–08:29:55 UTC on 2026-11-29. No migration (still 0001–0006), and no
   refresh, provider call, OAuth, Yahoo transaction or data change.
 - **Running app (2026-11-29 08:30 UTC):**
   - api `c28853e4c795`, image `sha256:f3be11766dfb…`. Its app and tests
     equal `190e4d5`, pip freeze equals the replaced image (45 packages, no
-    drift), the IP is unchanged (172.21.0.3), and the uncommitted Compose
-    memory keys still apply (1536m limit and swap, 512m reservation).
+    drift), the IP is unchanged (172.21.0.3), and the Compose memory keys
+    still apply (1536m limit and swap, 512m reservation; uncommitted at the
+    time, committed later the same day).
   - frontend `8975994da195`, image `sha256:f3f4b9c0e1e6…`
     (`index-CUwWRjnW.js`, `index-9HHxSv3D.css`, equal to the tested build).
   - db `32ee446dd34c` and caddy `08198174d855` were not recreated.
@@ -88,9 +93,52 @@ untracked): `qa-work/2026-11-28-exact-pair-delta-phase10/`. Details are in
   - Optional components (schedule, opportunity) still leave the mask for
     every pair when any comparable row lacks them (for example schedule in a
     one-day Rest of Week); that belongs to the Weekly Winning Value audit.
-  - Remaining games still run to the NBA regular-season end, schedule
-    completeness stays PARTIAL, and the Compose memory keys are still
-    uncommitted (user decision).
+  - Remaining games still run to the NBA regular-season end and schedule
+    completeness stays PARTIAL. The Compose memory keys, still uncommitted
+    at install time, were committed on 2026-11-29 (closeout below).
+
+## Infrastructure closeout: API memory controls committed (2026-11-29)
+
+**STATUS: COMMITTED; NO APPLICATION CHANGE.** The 2026-11-28 host work left
+the `api` service's memory controls only in the working tree. They are now
+committed in `docker-compose.yml`, so a checkout, rebuild or recreate keeps
+them. This was repository and documentation work only: no image build,
+container recreation, migration, refresh, provider call, OAuth, Yahoo
+transaction or data change. Evidence (local, untracked):
+`qa-work/2026-11-29-compose-memory-closeout/`. Details are in
+`docs/sessions/2026-11-29.md`.
+
+- **Committed (`api` only):** `mem_limit: 1536m`, `memswap_limit: 1536m`
+  and `mem_reservation: 512m`, the keys applied live since 2026-11-28.
+  `db`, `frontend` and `caddy` still have no memory settings.
+- **Validated:** `docker compose config` passes and renders `mem_limit`
+  1610612736 (1536 MiB), `memswap_limit` 1610612736 (equal, so no swap) and
+  `mem_reservation` 536870912 (512 MiB). The only rendered difference from
+  the previous commit is those three keys, and the `db`, `frontend` and
+  `caddy` config hashes are unchanged.
+- **Not recreated:** the running API's Compose config hash already equals
+  the committed file's, and its cgroup already enforces `memory.max`
+  1536 MiB, `memory.low` 512 MiB and `memory.swap.max` 0.
+- **Running app (2026-11-29 12:53 UTC, GET only):** api `c28853e4c795`,
+  the Phase 10 container, started again with `db` and `frontend` at
+  12:15–12:16 UTC after the host reboot for the RAM upgrade (IP now
+  172.21.0.4).
+  - Health 200; model `waiver-exact-pair-delta-phase10` in the API code,
+    the served bundle and one Rest of Week board (200 in 6.4 s).
+  - 0 kB API swap and no cgroup memory events. A read-only database
+    snapshot equals the one taken at 12:30 UTC (rows, newest timestamps,
+    migrations and write counters).
+- **Host-only settings (not in the repository):** swap is an 8 GiB file on
+  a USB 3 SSD (`/mnt/ssd`, `vm.swappiness` 10; `/swap.img` is disabled but
+  kept for rollback), and `system.slice` has `MemoryLow=512M`, without
+  which the API reservation protects nothing.
+- **Host limits:** the host is shared and has 16 GB of RAM since
+  2026-11-29 (2 × 8 GB, the board maximum; it had 7.3 GB; verified
+  read-only in `qa-work/2026-11-29-ram-upgrade-verification/`).
+  - PostgreSQL data stays on the rotational disk.
+  - The no-swap limit keeps the API out of swap and limits the damage. It is
+    not a substitute for more memory or for moving storage to SSD, and
+    memory and I/O pressure still need monitoring.
 
 # Schedule Eligibility Fix Installed (API Only) and Verified — 2026-11-28 (superseded by Phase 10 on 2026-11-29; see above)
 
