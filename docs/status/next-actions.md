@@ -112,31 +112,51 @@ admission deployment (2026-11-15 14:50 UTC), the Phase-7
 decision-integrity deployment (2026-11-21 16:36 UTC), the Phase-7.1
 Compare-a-Drop deployment (2026-11-21 21:46 UTC), the Phase-8 weekly
 production blend deployment (2026-11-24 10:32 UTC), the Phase-9
-permanent-drop deployment (accepted 2026-11-25 02:31 UTC) and the schedule
-eligibility install (2026-11-28 21:14 UTC, API only) are complete (see the
-[current-state report](current-state.md)); do not repeat them.
+permanent-drop deployment (accepted 2026-11-25 02:31 UTC), the schedule
+eligibility install (2026-11-28 21:14 UTC, API only) and the Phase-10
+exact-pair delta install (2026-11-29 08:29 UTC, `api` and `frontend`) are
+complete (see the [current-state report](current-state.md)); do not repeat
+them.
 Nothing below may run without explicit user authorization, and none of it
 may run as a side effect of review or documentation work.
 
-1. **Phase 9 is deployed and verified** (`waiver-permanent-drop-phase9`,
+1. **Phase 10 is installed and verified** (`waiver-exact-pair-delta-phase10`,
+   commit `190e4d5`, `api` and `frontend` recreated together with
+   `docker compose up -d --no-deps api frontend` on 2026-11-29 at 08:29 UTC;
+   GET-only acceptance; no migration, refresh or data change); do not repeat
+   it. Phase 9 below remains the recommendation foundation.
+   - The running API is `c28853e4c795` (image `sha256:f3be11766dfb…`) and the
+     frontend `8975994da195` (`sha256:f3f4b9c0e1e6…`). The API keeps the
+     uncommitted Compose memory keys (item 8).
+   - **Rollback:** retag `fantasy-basketball-gm-api:pre-phase10` (the
+     replaced `c35f9bc` image, `sha256:a6e43f9f…`) and
+     `fantasy-basketball-gm-frontend:pre-phase10` (the replaced `db8d307`
+     image, `sha256:ca61bbfd…`) as `latest`, then run
+     `docker compose up -d --no-deps api frontend`. Roll back both together:
+     each side fails closed on the other's model version. No database
+     rollback is needed. Backup:
+     `~/fantasy-gm-pre-phase10-20261129T072641Z.dump`. Evidence:
+     `qa-work/2026-11-28-exact-pair-delta-phase10/`.
+   - Before Phase 10 the API was `4d8d15e666be`, from commit `c35f9bc`
+     (schedule eligibility; model `waiver-permanent-drop-phase9`), installed
+     API-only on 2026-11-28 at 21:14 UTC.
+
+   **Phase 9 is deployed and verified** (`waiver-permanent-drop-phase9`,
    accepted 2026-11-25 02:31 UTC; re-verified read-only 2026-11-28); do not
    repeat it.
-   - The running app's API is `4d8d15e666be`, from commit `c35f9bc` (schedule
-     eligibility; same model version). It was installed API-only with
-     `docker compose up -d --no-deps api` on 2026-11-28 at 21:14 UTC and
-     keeps the uncommitted Compose memory keys (item 8).
-   - **Roll back the schedule fix alone:** retag
+   - **Roll back the schedule fix alone** (meaningful only after rolling back
+     Phase 10): retag
      `fantasy-basketball-gm-api:pre-schedule-eligibility` (the replaced
      `455c7a7` image, `sha256:66a3c068…`) as `latest`, then run
      `docker compose up -d --no-deps api`. No database rollback is needed.
      Backup: `~/fantasy-gm-pre-schedule-eligibility-20261128T194448Z.dump`.
      Evidence: `qa-work/2026-11-28-schedule-eligibility/`.
-   - The API it replaced, `ae3a52bf1e8a`, had been recreated by a
-     `docker compose up -d` on 2026-11-28 at 16:45 UTC from the same `8e51670`
-     image (which applied the Compose memory keys).
-   - The frontend runs the accessibility fix `db8d307` (since 2026-11-25
-     01:52 UTC). No migration. See item 7, `docs/sessions/2026-11-24.md` and
-     `docs/sessions/2026-11-28.md`.
+   - The API the schedule fix replaced, `ae3a52bf1e8a`, had been recreated by
+     a `docker compose up -d` on 2026-11-28 at 16:45 UTC from the same
+     `8e51670` image (which applied the Compose memory keys).
+   - Until Phase 10 the frontend ran the accessibility fix `db8d307`
+     (2026-11-25 01:52 UTC to 2026-11-29 08:29 UTC). No migration. See item 7,
+     `docs/sessions/2026-11-24.md` and `docs/sessions/2026-11-28.md`.
    - **How it was deployed:**
      1. A build of the then-uncommitted Phase 9 tree recreated `api` and
         `frontend` at 21:20–21:24 UTC, outside the planned closeout (origin
@@ -154,7 +174,8 @@ may run as a side effect of review or documentation work.
      the database is unchanged; 0 refresh, provider, OAuth or non-GET
      requests. Evidence: `qa-work/2026-11-24-phase9-deploy/` (fix-forward in
      `fix-forward/`).
-   - **Rollback:** the fix alone: retag
+   - **Rollback** (only after rolling back Phase 10 above): the fix alone:
+     retag
      `fantasy-basketball-gm-frontend:pre-phase9-a11y` as `latest`, then
      `docker compose up -d --no-deps frontend` (brings back the heading
      defect). All of Phase 9: retag both `pre-phase9` images (Phase 8, rebuilt
@@ -212,6 +233,16 @@ may run as a side effect of review or documentation work.
      cost (Dunn 23.04 vs Tari Eason 24.06 FP/G).
    - Next 14 Days: ADD Derrick Jones Jr. / DROP Kevin Huerter.
    - Rest of Season Outlook: ADD Pelle Larsson / DROP Kevin Huerter.
+
+   The live Phase 10 page on the user's 2026-11-28 23:58 UTC refresh (job
+   `e8e46d6c9385`; Yahoo evidence fresh until about 23:58 UTC on 2026-11-29)
+   shows, on Sunday 2026-11-29 (Pacific):
+   - Rest of Week: ADD Keegan Murray / DROP Kevin Huerter (+0.32).
+   - Next 7 Days: STREAM Javon Small / DROP Cameron Johnson (+0.34).
+   - Next 14 Days: STREAM Jordan Goodwin / DROP Kevin Huerter (+1.08).
+   - Rest of Season Outlook: ADD Keegan Murray / DROP Kevin Huerter (+0.47).
+   - Any pair dropping Norman Powell: CANNOT EVALUATE (no game in the last 7
+     days).
 3. **Phase 7.1 was deployed and verified** (2026-11-21 21:46 UTC, commit
    `7a02a4f`, `api` and `frontend` only; replaced by Phase 8 on 2026-11-24);
    do not repeat it.
@@ -332,11 +363,22 @@ may run as a side effect of review or documentation work.
    start the job once the API catches up (2026-11-15, job `68a294158101`).
 10. **2026-11-28 findings** (evidence: `docs/sessions/2026-11-28.md`;
     nothing changes without approval):
-    - **Weekly blind spot (fail-closed; awaiting a decision, recommended
-      next as read-only research):** one non-injury roster player without a
-      weekly value (Yahoo O, no game in 7+ days, IL 3/3) makes every weekly
-      pair CANNOT EVALUATE. This was true on the 2026-11-28 snapshot for all
-      three weekly horizons, before and after the schedule fix.
+    - **Weekly blind spot: RESOLVED (Phase 10, installed 2026-11-29 08:29
+      UTC, item 1).** One non-injury roster player without a weekly value
+      (Yahoo O, no game in 7+ days, IL 3/3) made every weekly pair CANNOT
+      EVALUATE. Now his unknown value cancels from each exact pair that keeps
+      him; only pairs whose own add or drop lacks a value stay CANNOT
+      EVALUATE, and unknown roster-index levels are null with a reason.
+      Evidence: `qa-work/2026-11-28-weekly-blind-spot-audit/` (Method F) and
+      `qa-work/2026-11-28-exact-pair-delta-phase10/`.
+    - **Still open from that audit (separate tasks; decisions only):** the
+      optional-component mask (schedule and opportunity still leave the mask
+      for every pair when any comparable row lacks them, for example schedule
+      in a one-day Rest of Week on Sunday), the Weekly Winning Value
+      methodology, schedule scaling (item 7), usable opportunity, FA/W and
+      claim timing, Yahoo matchup periods, schedule completeness, game-level
+      usage and starts, fantasy-season-end scope and the later K = 2
+      re-validation.
     - **Non-counting games in schedules: RESOLVED** (`c35f9bc`, installed
       API-only 2026-11-28 21:14 UTC, item 1). Only `002` regular-season
       games enter `player_schedule` and every window. The NBA Cup

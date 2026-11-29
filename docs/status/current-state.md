@@ -1,4 +1,98 @@
-# CURRENT STATE — Schedule Eligibility Fix Installed (API Only) and Verified — 2026-11-28
+# CURRENT STATE — Phase 10 Exact-Pair Delta Installed and Verified — 2026-11-29
+
+**STATUS: INSTALLED AND VERIFIED.** Model `waiver-exact-pair-delta-phase10`
+(commit `190e4d5`, pushed). A non-injury roster player without a weekly
+production value no longer makes every weekly pair CANNOT EVALUATE: his
+unknown value cancels from each exact pair that keeps him. Evidence (local,
+untracked): `qa-work/2026-11-28-exact-pair-delta-phase10/`. Details are in
+`docs/sessions/2026-11-28.md`.
+
+- **Install:** `docker compose up -d --no-deps api frontend` at
+  08:29:33–08:29:55 UTC on 2026-11-29. No migration (still 0001–0006), and no
+  refresh, provider call, OAuth, Yahoo transaction or data change.
+- **Running app (2026-11-29 08:30 UTC):**
+  - api `c28853e4c795`, image `sha256:f3be11766dfb…`. Its app and tests
+    equal `190e4d5`, pip freeze equals the replaced image (45 packages, no
+    drift), the IP is unchanged (172.21.0.3), and the uncommitted Compose
+    memory keys still apply (1536m limit and swap, 512m reservation).
+  - frontend `8975994da195`, image `sha256:f3f4b9c0e1e6…`
+    (`index-CUwWRjnW.js`, `index-9HHxSv3D.css`, equal to the tested build).
+  - db `32ee446dd34c` and caddy `08198174d855` were not recreated.
+- **Root cause:** the loader's common component mask (and the
+  `_comparison_keys` fallback) dropped `player_value` for every pair when any
+  swap-roster member lacked it, and the roster-index levels then had no
+  value. Norman Powell (Yahoo O in SG with IL 3/3, last game 2026-11-20)
+  blocked all 3,848 pairs in each weekly horizon.
+- **Method (audit Method F, exact-pair invariant delta):** ADD + DROP
+  production change = (add − drop) / N held non-injury spots; no-drop =
+  add / S fixed spots. The add and the selected drop still need their own
+  value (`Exact-pair evidence gate`, naming the player, side and reason).
+  Levels that include the unknown value are null with
+  `levels_unavailable_reason`; never zero-filled. Optional components keep
+  their mask rule.
+- **Test first:** 21 new backend tests failed on the installed code for the
+  intended reasons (19 not numeric, 2 without a named reason) and 4 guards
+  passed; all pass on the fix. The 6 new frontend unit tests failed on the old
+  page (stale-model fail-closed; with the version pinned, 4 threw on `toFixed`
+  of a null level and 2 lacked the new rendering), as did the new desktop
+  scenario.
+- **Complete-roster parity** (2026-11-14/15/21/24 snapshots, four horizons,
+  every pair and every surface): 0 net, level, component, explanation or
+  decision differences and identical best moves; the only differences are
+  the model version, the two new fields at their defaults and the gate text
+  naming an add without its own value. Board = optimizer = replacements =
+  impact in both codes.
+- **Current-snapshot shadow** (fresh backup, clock pinned to 2026-11-29 08:30
+  UTC):
+  - Rest of Week: 0 → 2,604 measured pairs; 8 SUPPORTED, 10 WATCH, 2,586 HOLD.
+  - Next 7 Days: 9 SUPPORTED, 13 WATCH, 6 Phase 7 rejects, 28 Phase 9
+    rejects, 2,548 HOLD.
+  - Next 14 Days: 21 SUPPORTED, 22 WATCH, 74 Phase 7 rejects, 48 Phase 9
+    rejects, 2,434 HOLD, 5 numeric pairs held by their own status or sample
+    gate.
+  - In each weekly horizon 1,244 pairs stay CANNOT EVALUATE on their own
+    evidence (296 drop Powell, 1,027 adds without a weekly value, 79 both).
+  - With Powell fabricated at 0, 50 or 100 (audit-only), the installed code's
+    nets equal the fix within 1e-6 for all 2,604 pairs, with 0 decision or
+    gate differences; for his own drops the sign flips on 32–33 pairs, so
+    zero-filling would invent gains.
+  - Rest of Season Outlook: identical decisions and nets (best Keegan Murray
+    / Kevin Huerter +0.47).
+- **Acceptance (GET only, through Caddy with TLS validated):**
+  - 92 GETs (08:30:37–08:39:38 UTC), all 200, every waiver payload on the new
+    model. All 88 waiver payloads equal the pinned shadow of the pre-install
+    backup (only request-time stamps differ); `check_live.py`: 0 violations.
+  - Live best moves: Rest of Week ADD Keegan Murray / DROP Kevin Huerter
+    (+0.32), Next 7 Days STREAM Javon Small / DROP Cameron Johnson (+0.34),
+    Next 14 Days STREAM Jordan Goodwin / DROP Kevin Huerter (+1.08). Dropping
+    Norman Powell reads CANNOT EVALUATE with the exact-pair reason.
+  - Rest of Season Outlook equals its pre-install capture except the model
+    version, the new fields at their defaults and 22 gate texts.
+  - Desktop browser: axe 0 in 23 states, focus returned in all four horizons,
+    no overflow, 20 requests all GET, 0 external; unknown levels render as
+    "Unavailable" with the backend reason.
+  - The database was identical from the session start (06:21) through the
+    backup, the install and the end of acceptance: 29 tables, 79,587 rows.
+  - The only non-200s were 5 × 502 during the API restart (08:29:57–08:30:01):
+    this work's health poll and the observer agent on another LAN machine.
+- **Backup (private, not committed):**
+  `~/fantasy-gm-pre-phase10-20261129T072641Z.dump` (`pg_dump -Fc`, 138,347,299
+  bytes, mode 0600, SHA-256 `6914906119fa…`). It has 29 TABLE and 29 TABLE
+  DATA; restored, it equals the live row counts.
+- **Rollback:** retag `fantasy-basketball-gm-api:pre-phase10`
+  (`sha256:a6e43f9f…`, `c35f9bc`) and `fantasy-basketball-gm-frontend:pre-phase10`
+  (`sha256:ca61bbfd…`, `db8d307`) as `latest`, then run
+  `docker compose up -d --no-deps api frontend` (both together: each side
+  fails closed on the other's model version). No database rollback is needed.
+- **Unchanged and still open:**
+  - Optional components (schedule, opportunity) still leave the mask for
+    every pair when any comparable row lacks them (for example schedule in a
+    one-day Rest of Week); that belongs to the Weekly Winning Value audit.
+  - Remaining games still run to the NBA regular-season end, schedule
+    completeness stays PARTIAL, and the Compose memory keys are still
+    uncommitted (user decision).
+
+# Schedule Eligibility Fix Installed (API Only) and Verified — 2026-11-28 (superseded by Phase 10 on 2026-11-29; see above)
 
 **STATUS: INSTALLED AND VERIFIED.** Only NBA games that count toward the
 fantasy regular season can enter player schedules and Waiver Center

@@ -177,6 +177,62 @@
     types log a warning. A player whose only rows are excluded has
     `NO_PLAYER_SCHEDULE_ROWS` and UNKNOWN coverage, never zero games.
     Completeness stays PARTIAL; this is not a completeness manifest.
+- **Phase 10: exact-pair invariant delta** (model
+  `waiver-exact-pair-delta-phase10`; **installed and verified** 2026-11-29
+  08:29 UTC from commit `190e4d5`, `api` and `frontend` together; GET-only
+  acceptance; no migration, refresh or data change; rollback images tagged
+  `pre-phase10`). See `docs/sessions/2026-11-28.md` and the read-only audit
+  `qa-work/2026-11-28-weekly-blind-spot-audit/weekly-blind-spot-audit.md`
+  (Method F).
+  - **Durable rule:** an unrelated unmeasured roster member does not make an
+    otherwise supported exact ADD + DROP pair numerically unknowable when the
+    component's roster delta is algebraically invariant to that member's
+    value. He holds the same spot on both sides, so his unknown value
+    cancels:
+    - ADD + DROP: `Δ player_value = (add − drop) / N`, N = held non-injury
+      spots (the swap roster; never N − 1, never relabelled IL);
+    - ADD ONLY / MOVE TO IL THEN ADD: `Δ player_value = add / S`, S = the
+      fixed non-injury capacity over the lineup-eligible fill members.
+  - **The add and the selected drop still need their own production value.**
+    Otherwise the exact pair is CANNOT EVALUATE through the
+    `Exact-pair evidence gate`, whose text names the player, the side (ADD /
+    DROP) and the loader's most specific reason: unresolved identity, stale
+    log import (older than 7 days), no game in the last 7 days (with the
+    latest game), no game in the last 14 days, a missing scoring field, or
+    unsupported scoring. Missing values are never zero and never fabricated:
+    zero-filling the drop flips the sign of its pairs (audit and Test C).
+  - **Only fixed-denominator deltas cancel.** Absolute roster-index levels
+    that include the unknown value stay unknown: `before_score`,
+    `after_score`, `player_value` before/after and the contribution levels
+    are null, with `levels_unavailable_reason` naming the member(s) and
+    `unmeasured_roster_player_ids`. The net, component deltas, effective
+    weights, contributions (built from the deltas) and Phase 7 `recompute`
+    are exact; the page shows null levels as "Unavailable", never 0.
+  - **Mask:** `common_mask` (loader and the hand-built `_comparison_keys`
+    fallback) exempts only a roster member's `player_value`. Optional
+    components (schedule, opportunity, acquisition) keep the every-row rule
+    unchanged; that semantics belongs to the Weekly Winning Value audit.
+  - **Complete rosters are bit-identical:** with no unmeasured member every
+    comparison takes the old level path (`round(after − before, 6)`). Parity
+    on the 2026-11-14/15/21/24 snapshots: 0 net, level, component,
+    explanation or decision differences across every pair, horizon and
+    surface; the only differences are the model version, the two new fields
+    at their defaults, and the gate text naming an add or drop without its own
+    value (which replaces the generic "Swap impact unavailable" text).
+  - **Rest of Season Outlook** uses the same rule with Season Evidence; on the
+    2026-11-29 snapshot every roster member has Season Evidence, so it is
+    unchanged except that contract representation.
+  - **Unchanged:** candidate eligibility, sample, status, identity and
+    availability gates; Phase 7 (still refutes schedule-led pairs whose
+    window Yahoo FP fail); Phase 8 values; Phase 9 replacement level,
+    break-even and lower-cost drop (an unmeasured member has no value, so it
+    is never the lower-cost drop); capacity and IL rules; decision ordering;
+    board = optimizer = replacements = impact. No player-specific rule (the
+    name guard covers the audit's players).
+  - **Effect on 2026-11-29 data** (Norman Powell, Yahoo O in SG with IL 3/3,
+    last game 2026-11-20): 2,604 of 3,848 pairs per weekly horizon became
+    measurable (0 before). The 296 pairs dropping Powell and the 1,027 whose
+    add lacks a weekly value (79 are both) stay CANNOT EVALUATE.
 - **Phase 9: short-horizon permanent-drop policy** (model
   `waiver-permanent-drop-phase9`; **deployed and verified** 2026-11-25 02:31
   UTC: the API from commit `8e51670`, the frontend with the accessibility fix
@@ -234,15 +290,17 @@
     invariant above). Before `c35f9bc`, the NBA Cup Championship
     (`0062600001`, 2026-12-11) would have entered window games, window points
     and remaining games once its teams were set.
-- **Weekly comparisons need every non-injury roster value** (verified
-  2026-11-28, unchanged since Phase 4): the loader fixes one common component
-  mask over the swap roster and every comparable candidate. If any
-  non-injury roster player lacks a weekly `player_value` (for example Yahoo O
-  with no game in 7+ days, kept in an active slot because every IL slot is
-  full), `player_value` leaves the mask and every Rest of Week, Next 7 Days
-  and Next 14 Days pair is CANNOT EVALUATE / INSUFFICIENT EVIDENCE. This
-  fails closed (no wrong advice) but removes all weekly guidance; Rest of
-  Season Outlook still answers from Season Evidence.
+- **Weekly comparisons needed every non-injury roster value** (Phase 4
+  through Phase 9; verified 2026-11-28; **superseded by Phase 10 on
+  2026-11-29**, see above): the loader fixed one common component mask over
+  the swap roster and every comparable candidate. If any non-injury roster
+  player lacked a weekly `player_value` (for example Yahoo O with no game in
+  7+ days, kept in an active slot because every IL slot is full),
+  `player_value` left the mask and every Rest of Week, Next 7 Days and Next
+  14 Days pair was CANNOT EVALUATE / INSUFFICIENT EVIDENCE. It failed closed
+  (no wrong advice) but removed all weekly guidance; Rest of Season Outlook
+  still answered from Season Evidence. Since Phase 10 only pairs whose own
+  add or drop lacks the value are CANNOT EVALUATE.
 
 - **Phase 8: weekly production season blend** (model
   `waiver-season-blend-phase8`; **deployed** 2026-11-24 10:32 UTC from
@@ -904,9 +962,12 @@
   comparisons divide lineup-member sums by the fixed non-injury spots), with deltas
   bounded -100 to +100. All compared replacements and both sides share one
   common measured-component mask, weights and fixed production percentiles.
-  Missing optional evidence is omitted, not filled; missing mandatory roster
-  values leave numeric impact unavailable. Expose component before/after,
-  deltas, effective weights and matched-slot counts. Net improvement is a
+  Missing optional evidence is omitted, not filled. A missing mandatory value
+  of the add or the selected drop leaves numeric impact unavailable; since
+  Phase 10 an unchanged roster member's missing production value cancels from
+  the exact change, and only the levels that include it are null. Expose
+  component before/after, deltas, effective weights and matched-slot counts.
+  Net improvement is a
   descriptive model-index change, not predicted fantasy points, wins or probability.
 - No transaction/scoreboard/current-week/current-login-team contract follows
   from waiver analysis. FAAB is not applicable to this league. Ownership percentages, opponent bidding/demand,

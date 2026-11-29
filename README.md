@@ -59,13 +59,15 @@ See the [gated follow-ups](docs/status/next-actions.md).
   409 contract failures remain visible errors, never HOLD or empty-success
   fallbacks. A timeout shows WAIVER ANALYSIS TIMED OUT with RETRY ANALYSIS
   and REFRESH WAIVER DATA, never raw proxy HTML. The running app's verified
-  model is `waiver-permanent-drop-phase9` (Phase 9, accepted 2026-11-25
-  02:31 UTC and re-verified read-only on 2026-11-28; see Phase 9 below).
-  Weekly comparisons need a supported weekly value for every non-injury
-  roster player: one without it (for example a Yahoo O player with no game
-  in seven days held in an active slot because every IL slot is full) makes
-  every Rest of Week, Next 7 Days and Next 14 Days comparison CANNOT EVALUATE
-  (fail-closed; Rest of Season Outlook still answers). Earlier: Phase 8 deployed 2026-11-24
+  model is `waiver-exact-pair-delta-phase10` (Phase 10, installed and
+  verified 2026-11-29 08:29 UTC; see Phase 10 below), built on Phase 9. A
+  roster player without a weekly value (for example a Yahoo O player with no
+  game in seven days held in an active slot because every IL slot is full)
+  no longer blocks every Rest of Week, Next 7 Days and Next 14 Days
+  comparison: his unknown value cancels from each exact pair that keeps him,
+  and only a pair whose own add or drop lacks a value is CANNOT EVALUATE.
+  Earlier: Phase 9 accepted 2026-11-25 02:31 UTC (re-verified read-only on
+  2026-11-28); Phase 8 deployed 2026-11-24
   10:32 UTC; Phase 7.1 deployed 2026-11-21 21:46 UTC, after
   Phase 7 at 16:36 UTC the same day; Phase 6 deployed
   2026-11-14, the explicit-drop ordering cleanup 2026-11-15 02:36 UTC, and
@@ -300,6 +302,41 @@ project, one worker (`--project=desktop` with `playwright.waivers.config.ts`,
 which still defines a mobile project). Mobile (390 × 844) acceptance is no
 longer required; earlier mobile results in the records remain historical
 evidence, and the mobile tests are kept.
+
+**Phase 10: exact-pair invariant delta** (model
+`waiver-exact-pair-delta-phase10`; 2026-11-28 read-only methodology audit
+(Method F) and test-first implementation; **installed and verified**
+2026-11-29 08:29 UTC from commit `190e4d5`, `api` and `frontend` together;
+GET-only acceptance; no migration, refresh or data change; rollback images
+are tagged `pre-phase10`; see
+[the session notes](docs/sessions/2026-11-28.md) and the
+[current-state report](docs/status/current-state.md)):
+
+- **The defect:** one non-injury roster player without a weekly production
+  value (Norman Powell: Yahoo O in an active slot with IL 3/3, last game
+  2026-11-20) removed production from the shared comparison mask, so every
+  Rest of Week, Next 7 Days and Next 14 Days pair was CANNOT EVALUATE.
+- **The rule:** that player holds the same spot before and after any pair
+  that keeps him, so his unknown value cancels from the change:
+  - ADD + DROP: production change = (add − drop) / N held non-injury spots;
+  - ADD ONLY: production change = add / S fixed non-injury spots.
+- The add and the selected drop still need their own value. Otherwise the
+  pair is CANNOT EVALUATE, and the reason names the player, the side and why,
+  for example "Exact-pair evidence gate: Norman Powell (DROP) has no
+  supported weekly production value because no game was recorded in the
+  last 7 days (latest game 2026-11-20)."
+- Roster-index levels that would include the unknown value are not known.
+  The page shows them as "Unavailable" (never 0) beside the exact net, with
+  the backend's reason. Missing values are never zero-filled or fabricated.
+- Complete rosters are unchanged bit for bit (2026-11-14/15/21/24 snapshots).
+  Phase 7, 8 and 9 gates, availability, status, identity and sample gates,
+  and the optional-component (schedule, opportunity) mask are unchanged; Rest
+  of Season Outlook is unchanged on today's data.
+- On the 2026-11-29 data, 2,604 of 3,848 pairs per weekly horizon became
+  measurable. The live page shows Rest of Week ADD Keegan Murray / DROP
+  Kevin Huerter (+0.32), Next 7 Days STREAM Javon Small / DROP Cameron
+  Johnson (+0.34) and Next 14 Days STREAM Jordan Goodwin / DROP Kevin
+  Huerter (+1.08). These are hypothetical analysis; confirm in Yahoo.
 
 **Phase 7: Decision integrity** (model `waiver-decision-integrity-phase7`;
 **deployed** 2026-11-21 16:36 UTC and verified read-only; no migration;
@@ -828,8 +865,9 @@ Schedule completeness is unchanged (still PARTIAL), and there is no new
 provider, schedule scaling or method change. Evidence:
 [the 2026-11-28 session notes](docs/sessions/2026-11-28.md).
 The frontend warns when the served model version differs from the one it
-was built for (`waiver-horizon-evidence-phase6`); do not use a stale board for
-a decision.
+was built for (currently `waiver-exact-pair-delta-phase10`; an older page
+against the new API, or the reverse, fails closed); do not use a stale board
+for a decision.
 
 #### Roster capacity, action types and team needs
 
