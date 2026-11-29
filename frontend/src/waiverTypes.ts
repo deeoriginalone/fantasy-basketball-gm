@@ -132,8 +132,9 @@ export interface ProductionBasis {
 
 export interface ComponentContribution {
   component: string;
-  before: number;
-  after: number;
+  /** Null when the roster level includes a member without a production value; the delta is still exact. */
+  before: number | null;
+  after: number | null;
   delta: number;
   effective_weight: number;
   weighted_contribution: number;
@@ -839,6 +840,9 @@ export interface WaiverDrop {
   roster_spots_basis?: number | null;
   open_roster_spots_before?: number | null;
   open_roster_spots_after?: number | null;
+  /** Roster members whose unknown production value cancels from this comparison; the levels they enter are null. */
+  unmeasured_roster_player_ids?: number[];
+  levels_unavailable_reason?: string | null;
   explanation?: PairExplanation | null;
 }
 

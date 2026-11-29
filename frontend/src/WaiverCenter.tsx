@@ -32,6 +32,7 @@ import type {
   WaiverBoard,
   WaiverCandidate,
   WaiverDataGap,
+  WaiverDrop,
   WaiverEvidence,
   WaiverImpact,
   WaiverMode,
@@ -39,7 +40,7 @@ import type {
   WaiverSampleLabel,
 } from "./waiverTypes";
 
-const CURRENT_WAIVER_MODEL_VERSION = "waiver-permanent-drop-phase9";
+const CURRENT_WAIVER_MODEL_VERSION = "waiver-exact-pair-delta-phase10";
 // Only these Yahoo availability classes may back a supported move or a featured recommendation.
 const ACTIONABLE_AVAILABILITY = new Set<AvailabilityClass>([
   "CONFIRMED_FA", "CONFIRMED_WAIVER", "UNROSTERED_FROM_COMPLETE_ROSTER_SNAPSHOT",
@@ -541,6 +542,16 @@ function ProductionBlock({ option }: { option: DecisionOption }) {
   </dl>;
 }
 
+function level(value: number | null): string {
+  return value == null ? "Unavailable" : value.toFixed(4);
+}
+
+/** A measured change whose roster-index levels include an unknown production value: the backend's reason, never a 0. */
+function LevelsNote({ comparison }: { comparison: WaiverDrop | null | undefined }) {
+  if (comparison?.net_improvement == null || !comparison.levels_unavailable_reason) return null;
+  return <p className="waiver-levels-note">{comparison.levels_unavailable_reason}</p>;
+}
+
 /** Exact component arithmetic: weighted contribution = effective weight x (after - before); the sum is the net. */
 function ContributionTable({ explanation }: { explanation: PairExplanation }) {
   return <div className="waiver-table-scroll" role="region" aria-label="Exact roster-index arithmetic, scroll horizontally for all columns" tabIndex={0}>
@@ -549,7 +560,7 @@ function ContributionTable({ explanation }: { explanation: PairExplanation }) {
       <thead><tr>{["Component", "Before", "After", "Delta", "Effective weight", "Weighted contribution"].map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
       <tbody>
         {explanation.contributions.map((row) => <tr key={row.component} className={row.weighted_contribution > 0 ? "is-gain" : row.weighted_contribution < 0 ? "is-cost" : ""}>
-          <th scope="row">{label(row.component)}</th><td>{row.before.toFixed(4)}</td><td>{row.after.toFixed(4)}</td>
+          <th scope="row">{label(row.component)}</th><td>{level(row.before)}</td><td>{level(row.after)}</td>
           <td>{row.delta > 0 ? "+" : ""}{row.delta.toFixed(4)}</td><td>{(row.effective_weight * 100).toFixed(2)}%</td>
           <td>{row.weighted_contribution > 0 ? "+" : ""}{row.weighted_contribution.toFixed(6)}</td>
         </tr>)}
@@ -948,6 +959,7 @@ function MoveCard({ fill, mode, kicker, onAnalyze }: {
         ? <ul>{warnings.map((item) => <li key={item}>{item}</li>)}</ul>
         : <p>No additional evidence warnings. Live status, roster locks and claim timing still need Yahoo confirmation.</p>}
       <p>Roster index (no drop): {number(fill.comparison?.before_score)} → {number(fill.comparison?.after_score)} ({signed(fill.comparison?.net_improvement)}); a descriptive model index, not fantasy points.</p>
+      <LevelsNote comparison={fill.comparison} />
     </details>
     <EvidenceDimensions dimensions={player.evidence_dimensions} />
     <p className="waiver-user-action">CONFIRM IN YAHOO BEFORE ACTING</p>
@@ -998,6 +1010,7 @@ function PairCard({ swap, mode, capacity, onAnalyze }: {
       <p>Add Yahoo status: {yahooStatusText(add)} · drop status: {yahooStatusText(drop)}. Q/P remains uncertain.</p>
       {[add, drop].some(noDesignation) && <p>{[add, drop].find(noDesignation)?.status_detail}</p>}
       <p>Exact roster model index: {exact(swap.comparison.before_score)} → {exact(swap.comparison.after_score)} ({swap.comparison.net_improvement != null && swap.comparison.net_improvement > 0 ? "+" : ""}{exact(swap.comparison.net_improvement)}); descriptive, not projected fantasy points.</p>
+      <LevelsNote comparison={swap.comparison} />
       <ul>{swap.limitations.map((risk) => <li key={risk}>{risk}</li>)}</ul>
       <RoleEvidence candidate={add} />
     </details>
@@ -1137,7 +1150,10 @@ function ReplacementCard({ candidate, rank, onAnalyze }: {
       <div><dt>Roster after</dt><dd>{number(comparison?.after_score)}</dd></div>
       <div><dt>Net improvement</dt><dd>{indexNet(comparison?.net_improvement)}</dd></div>
     </dl>
-    {comparison && (comparison.net_improvement === null || comparison.net_improvement <= 0
+    <LevelsNote comparison={comparison} />
+    {comparison && (comparison.net_improvement === null
+      ? <p className="waiver-outcome is-no-improvement"><strong>Cannot evaluate this pair.</strong> {comparison.reasons[0] ?? "Numeric impact is unavailable."}</p>
+      : comparison.net_improvement <= 0
       ? <p className="waiver-outcome is-no-improvement"><strong>No measured improvement.</strong> This swap is a tradeoff, not a recommendation to replace the selected player.</p>
       : explanation && !explanation.consistent
         ? <p className="waiver-outcome is-no-improvement"><strong>{explanation.near_tie ? "Near tie — no strong preference." : "Positive index change not supported."}</strong> {explanation.blocker ?? explanation.statement}</p>
@@ -1146,6 +1162,7 @@ function ReplacementCard({ candidate, rank, onAnalyze }: {
           : <p className="waiver-outcome"><strong>Positive measured roster-index change.</strong> This is descriptive evidence, not a projection or guarantee.</p>)}
     <PermanentDropFacts check={explanation?.permanent_drop} dropName={comparison?.player_name} level={5} />
     {candidate.add_only_impact && <p className="waiver-outcome"><strong>Dropping is optional.</strong> Without a drop: {number(candidate.add_only_impact.before_score)} → {number(candidate.add_only_impact.after_score)} ({signed(candidate.add_only_impact.net_improvement)}) using an open roster spot.</p>}
+    <LevelsNote comparison={candidate.add_only_impact} />
     {comparison && (explanation
       ? <details><summary>Exact calculation for this drop</summary><ExplanationDetails explanation={explanation} /></details>
       : <p><strong>Starting-slot compatibility:</strong> {comparison.starting_slots_before ?? "?"} before → {comparison.starting_slots_after ?? "?"} after; {comparison.starting_slots_required ?? "?"} starting slots required.</p>)}
@@ -1555,10 +1572,11 @@ export function ImpactContent({ impact, selectedDropId }: { impact: WaiverImpact
       <dl className="waiver-comparison"><div><dt>Roster before</dt><dd>{number(comparison.before_score)}</dd></div>
         <div><dt>Roster after</dt><dd>{number(comparison.after_score)}</dd></div>
         <div><dt>Net model improvement</dt><dd>{indexNet(comparison.net_improvement)}</dd></div></dl>
+      <LevelsNote comparison={comparison} />
       <p>This is a descriptive roster-index difference, not expected fantasy points or a prediction.</p>
       {comparison.explanation && <p className="waiver-option-headline"><strong>Why:</strong> {comparison.explanation.statement}</p>}
       {modelDrop && <WhyThisDrop choice={player.drop_choice} alternatives={player.drop_alternatives} />}
-      <ul>{comparison.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+      <ul>{comparison.reasons.filter((reason) => reason !== comparison.levels_unavailable_reason).map((reason) => <li key={reason}>{reason}</li>)}</ul>
       <h4>Exact calculation</h4>
       {comparison.explanation ? <ExplanationDetails explanation={comparison.explanation} />
         : <dl className="waiver-quality">{Object.entries(comparison.component_deltas).map(([key, value]) =>

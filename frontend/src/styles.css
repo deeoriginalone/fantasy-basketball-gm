@@ -594,6 +594,7 @@ h1, h2, p { margin-top: 0; }
 .waiver-raw-comparison .waiver-comparison { margin: 6px 0; gap: 8px; }
 .waiver-outcome { padding: 10px 12px; border-left: 3px solid var(--forest, #377d65); }
 .waiver-outcome.is-no-improvement { border-color: #dc8989; }
+.waiver-levels-note { margin: 6px 0; padding: 8px 10px; border-left: 3px solid #417a9e; background: #eef5fb; overflow-wrap: anywhere; }
 .waiver-component-list { columns: 2; }
 .waiver-window-note { font-size: .9rem; }
 .waiver-dialog { width: min(900px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); overflow-y: auto; }

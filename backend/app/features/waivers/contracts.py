@@ -95,7 +95,7 @@ EvidenceDimensionKey = Literal["PRODUCTION_SAMPLE", "CURRENT_ROLE", "SCHEDULE", 
 RESOLVED_IDENTITY_STATES = frozenset({
     "EXACT_ID", "EXACT_NAME_TEAM", "NORMALIZED_NAME_TEAM", "KNOWN_ALIAS_TEAM", "TEAM_CHANGE_SUPPORTED",
 })
-MODEL_VERSION = "waiver-permanent-drop-phase9"
+MODEL_VERSION = "waiver-exact-pair-delta-phase10"
 
 
 class Evidence(BaseModel):
@@ -489,8 +489,9 @@ class ProductionBasis(BaseModel):
 
 class ComponentContribution(BaseModel):
     component: str
-    before: float
-    after: float
+    # Null when the roster level includes a member without a production value; the delta is still exact.
+    before: float | None
+    after: float | None
     delta: float
     effective_weight: float
     weighted_contribution: float
@@ -628,6 +629,11 @@ class DropOption(BaseModel):
     roster_spots_basis: int | None = None
     open_roster_spots_before: int | None = None
     open_roster_spots_after: int | None = None
+    # Roster members (other than the drop) without this horizon's production value. Their unknown values sit on both
+    # sides of the comparison and cancel, so the net and component deltas are exact while the roster-index levels they
+    # enter (before/after scores, player_value before/after) are null, never zero-filled.
+    unmeasured_roster_player_ids: list[int] = Field(default_factory=list)
+    levels_unavailable_reason: str | None = None
     explanation: PairExplanation | None = None
 
 

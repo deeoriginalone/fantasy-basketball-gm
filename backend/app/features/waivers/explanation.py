@@ -23,6 +23,10 @@ game) is only a short-term gain, while the drop is permanent. The window gain (Y
 the drop's production above replacement level - the best available player, never below the add - over the drop's
 scheduled games after the window: max(0, drop FP/G - replacement FP/G) x games after the window. Break-even arithmetic,
 no fitted threshold; Rest of Season Outlook, no-drop additions and production- or fit-led pairs are never checked.
+
+EXACT-PAIR DELTA (model waiver-exact-pair-delta-phase10): contributions and `recompute` work from the component deltas
+and effective weights. When an unchanged roster member has no production value, his unknown value cancels from the
+change, so the explanation is exact while the absolute levels he enters are null.
 """
 
 from __future__ import annotations
@@ -112,14 +116,17 @@ def production_basis(row: Candidate, mode: Mode) -> ProductionBasis:
 
 
 def _contributions(comparison: DropOption) -> list[ComponentContribution]:
+    """Weighted contributions from the component deltas. A level that includes a roster member without a production
+    value is null (his value cancels from the delta), so a contribution never needs both absolute levels."""
     rows = []
     for key, weight in comparison.effective_weights.items():
-        before, after = getattr(comparison.component_before, key), getattr(comparison.component_after, key)
         delta = getattr(comparison.component_deltas, key)
-        if before is None or after is None or delta is None:
+        if delta is None:
             continue
-        rows.append(ComponentContribution(component=key, before=round(before, 6), after=round(after, 6),
-            delta=round(delta, 6), effective_weight=round(weight, 6), weighted_contribution=round(weight * delta, 6)))
+        before, after = getattr(comparison.component_before, key), getattr(comparison.component_after, key)
+        rows.append(ComponentContribution(component=key, before=round(before, 6) if before is not None else None,
+            after=round(after, 6) if after is not None else None, delta=round(delta, 6),
+            effective_weight=round(weight, 6), weighted_contribution=round(weight * delta, 6)))
     return rows
 
 

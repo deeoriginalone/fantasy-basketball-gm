@@ -17,7 +17,7 @@ const apiOutput = ts.transpileModule(api, {
 const output = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const VERSION = "waiver-permanent-drop-phase9";
+const VERSION = "waiver-exact-pair-delta-phase10";
 const TWO_WEEK = "Two-week move. Main reason: Schedule: 7 games vs 5 games in Next 14 Days, +1.09 index points.";
 
 function load(states = []) {
@@ -1836,4 +1836,101 @@ test("a best measured card's permanent drop is one heading level below the card 
   assert.equal(html.match(/Top target to check/g)?.length, 2);
   assert.match(between(html, '<h3 class="waiver-move-player">Group Wing</h3>'), /<div class="waiver-permanent-drop" role="group" aria-label="Permanent drop check: Bench Forward"><h4>PERMANENT DROP COST COVERED BY THE SHORT-TERM GAIN<\/h4>/);
   assert.deepEqual(headingSkips(html), [], "BEST MOVES never skips a heading level");
+});
+
+// -----------------------------------------------------------------------------------------------------------------
+// 2026-11-29 exact-pair delta (model waiver-exact-pair-delta-phase10): a roster member without a weekly production value
+// no longer blocks every pair. The backend returns the exact net and component deltas with null roster-index levels and
+// a reason naming that member; the page shows the levels as unavailable (never 0) and computes nothing itself.
+// -----------------------------------------------------------------------------------------------------------------
+const LEVELS_REASON = "Roster index levels are unavailable because Out Wing's weekly production value is unavailable (no game was recorded in the last 7 days (latest game 2026-11-20)). The add/drop change remains measurable because that unchanged roster position cancels from the comparison.";
+const NO_DROP_LEVELS_REASON = LEVELS_REASON.replace("The add/drop change", "The no-drop change");
+const OWN_GATE = "Exact-pair evidence gate: Bench Forward (DROP) has no supported weekly production value because no game was recorded in the last 7 days (latest game 2026-11-20). This exact pair cannot be measured.";
+// The backend's exact-pair change: fit unchanged, production +0.730668 x 0.416667 = +0.304445; both levels unknown.
+const unknownLevels = (comparison, reason = LEVELS_REASON, net = .304445) => ({
+  ...comparison, before_score: null, after_score: null, net_improvement: net,
+  component_before: { ...comparison.component_before, roster_fit: 100, player_value: null },
+  component_after: { ...comparison.component_after, roster_fit: 100, player_value: null },
+  component_deltas: { ...comparison.component_deltas, roster_fit: 0, player_value: .730668 },
+  effective_weights: { roster_fit: .583333, player_value: .416667 },
+  unmeasured_roster_player_ids: [7], levels_unavailable_reason: reason, reasons: [reason, ...comparison.reasons],
+  explanation: { ...comparison.explanation, net, contribution_sum: net, reconciled_net: net, contributions: [
+    { component: "roster_fit", before: 100, after: 100, delta: 0, effective_weight: .583333, weighted_contribution: 0 },
+    { component: "player_value", before: null, after: null, delta: .730668, effective_weight: .416667, weighted_contribution: net }] },
+});
+const levelCells = (html) => [...html.matchAll(/<dt>Roster (?:before|after)<\/dt><dd>([^<]*)<\/dd>/g)].map((match) => match[1]);
+const contributionRow = (html, component) => html.match(new RegExp(`<th scope="row">${component}</th>(<td>[^<]*</td>){5}`))?.[0];
+
+test("analyze: a measured net beside unknown roster levels shows the reason once and never a zero level", () => {
+  const comparison = unknownLevels(drop(4));
+  const row = candidate(1, "Available Center", comparison, { recommended_action: "ADD", recommended_action_type: "ADD_DROP", evidence_blockers: [] });
+  const html = render(load().ImpactContent, { impact: { model_version: VERSION, candidate: row, comparison, limitations: [] }, selectedDropId: 4 });
+  assert.doesNotMatch(html, /incompatible model/, "matching model versions never show the stale-model error");
+  assert.deepEqual(levelCells(html), ["Unavailable", "Unavailable"]);
+  assert.match(html, /<dt>Net model improvement<\/dt><dd>\+0\.30 index points<\/dd>/);
+  assert.equal(html.split(escaped(LEVELS_REASON)).length - 1, 1, "the reason is shown once, beside the levels");
+  assert.equal(contributionRow(html, "player value"),
+    '<th scope="row">player value</th><td>Unavailable</td><td>Unavailable</td><td>+0.7307</td><td>41.67%</td><td>+0.304445</td>');
+  assert.equal(contributionRow(html, "roster fit"),
+    '<th scope="row">roster fit</th><td>100.0000</td><td>100.0000</td><td>0.0000</td><td>58.33%</td><td>0.000000</td>');
+  assert.doesNotMatch(html, /NaN|undefined|>null</);
+  assert.deepEqual(headingSkips(html), []);
+});
+
+test("compare a specific drop: an exact pair beside an unmeasured member shows unavailable levels, the net and the reason", () => {
+  const comparison = unknownLevels(drop(4));
+  const verdict = "SUPPORTED ADD — ADD Overall Guard / DROP Bench Forward, net +0.30 roster-index points.";
+  const row = candidate(3, "Overall Guard", comparison, { recommended_action: "ADD", recommended_action_type: "ADD_DROP",
+    evidence_blockers: [], verdict_text: verdict });
+  const html = dropView([row], dropAnswer({ decision: "review_replacement", result: "ADD", headline: verdict, best_valid_replacement_id: 3 }));
+  const card = html.slice(html.indexOf('<div class="waiver-replacement-list">'));
+  assert.deepEqual(levelCells(card), ["Unavailable", "Unavailable"]);
+  assert.match(card, /<dt>Net improvement<\/dt><dd>\+0\.30 index points<\/dd>/);
+  assert.ok(card.includes(`<p class="waiver-levels-note">${escaped(LEVELS_REASON)}</p>`));
+  assert.match(card, /<strong>Positive measured roster-index change\.<\/strong>/);
+  assert.doesNotMatch(card, /NaN|undefined/);
+});
+
+test("compare a specific drop: the unmeasured member's own drop is CANNOT EVALUATE with the exact-pair reason", () => {
+  const unmeasurable = { ...drop(4), before_score: null, after_score: null, net_improvement: null, effective_weights: {},
+    component_deltas: { roster_fit: null, player_value: null, opportunity: null, schedule: null, acquisition_value: null },
+    reasons: [OWN_GATE], explanation: null };
+  const verdict = `CANNOT EVALUATE — ${OWN_GATE.slice(0, -1)}.`;
+  const row = candidate(3, "Overall Guard", unmeasurable, { recommended_action: "INSUFFICIENT EVIDENCE",
+    recommended_action_type: "INSUFFICIENT_EVIDENCE", verdict: "CANNOT_EVALUATE", verdict_text: verdict, evidence_blockers: [OWN_GATE] });
+  const html = dropView([row], dropAnswer({ decision: "unavailable", result: "CANNOT EVALUATE",
+    headline: `No measured comparison exists for DROP Bench Forward: ${OWN_GATE.slice(0, -1)}.` }));
+  assert.match(answerHeader(html), /<p class="waiver-outcome"><strong>CANNOT EVALUATE<\/strong><\/p>/);
+  assert.ok(answerHeader(html).includes(`No measured comparison exists for DROP Bench Forward: ${OWN_GATE.slice(0, -1)}.`));
+  const card = html.slice(html.indexOf('<div class="waiver-replacement-list">'));
+  assert.ok(card.includes(verdict));
+  assert.ok(card.includes(`<p class="waiver-outcome is-no-improvement"><strong>Cannot evaluate this pair.</strong> ${OWN_GATE}</p>`));
+  assert.doesNotMatch(card, /No measured improvement|Positive measured roster-index change/, "an unmeasurable pair is not a tradeoff");
+  assert.deepEqual(levelCells(card), ["Unavailable", "Unavailable"]);
+});
+
+test("best moves: a supported pair beside an unmeasured member shows the exact net with unavailable levels, never 0", () => {
+  const analysis = transactionAnalysis(true);
+  const comparison = unknownLevels(drop(4));
+  const add = { ...analysis.best_transaction.add_player, comparison, net_improvement: comparison.net_improvement };
+  analysis.best_transaction = { ...analysis.best_transaction, add_player: add, comparison };
+  const html = moves(analysis, pairBoard(analysis));
+  assert.match(html, /<dt>Net \(exact pair\)<\/dt><dd>\+0\.30 index points<\/dd>/);
+  assert.ok(html.includes("<p>Exact roster model index: Unavailable → Unavailable (+0.304445); descriptive, not projected fantasy points.</p>"));
+  assert.ok(html.includes(`<p class="waiver-levels-note">${escaped(LEVELS_REASON)}</p>`));
+  assert.doesNotMatch(html, /incompatible model|NaN|undefined/);
+});
+
+test("best moves: an ADD ONLY fill beside an unmeasured lineup member shows the no-drop net with unavailable levels", () => {
+  const comparison = unknownLevels(noDrop(), NO_DROP_LEVELS_REASON, 5.555556);
+  const html = moves(fillAnalysis([fill(1, "Available Center", { comparison })]));
+  assert.match(html, /<dt>Net<\/dt><dd>\+5\.56 index points<\/dd>/);
+  assert.ok(html.includes("<p>Roster index (no drop): Unavailable → Unavailable (+5.56); a descriptive model index, not fantasy points.</p>"));
+  assert.ok(html.includes(`<p class="waiver-levels-note">${escaped(NO_DROP_LEVELS_REASON)}</p>`));
+});
+
+test("the page never computes a roster level or delta itself", () => {
+  assert.doesNotMatch(source, /(before_score|after_score|component_before|component_after)[\w.?]*\s*[-+]\s*[\w.]/,
+    "levels and deltas are backend fields; the page only formats them");
+  assert.match(source, /levels_unavailable_reason/);
 });

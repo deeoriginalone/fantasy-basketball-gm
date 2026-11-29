@@ -3889,7 +3889,8 @@ def test_decision_modules_contain_no_player_specific_rules():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1] / "app" / "features" / "waivers"
     names = ("Allen", "Dunn", "Jackson", "Keldon", "Dončić", "Doncic", "DeRozan", "Huerter", "Eason", "Brooks", "Siakam",
-        "Powell", "Larsson", "Jakučionis", "Jakucionis", "Wolf", "LaVine", "Goodwin", "Risacher")
+        "Powell", "Larsson", "Jakučionis", "Jakucionis", "Wolf", "LaVine", "Goodwin", "Risacher", "Norman", "Murray",
+        "Spencer", "Randle", "Washington", "George", "Marshall", "Sellers", "Johnson")
     for module in ("service.py", "explanation.py", "decision_support.py", "sample.py", "capacity.py", "contracts.py",
             "production.py"):
         text = (root / module).read_text()
@@ -4365,3 +4366,582 @@ def test_watch_is_never_promoted_and_a_premium_drop_is_not_kept_as_watch():
     assert analyze_transactions(ctx).watch_transactions == []
     labels = {row.player_id: row.roster_decision for row in build_board(ctx, "fixture", "t1", ctx.mode, None).roster}
     assert labels[premium.player_id] == "keep_on_measured_model"
+
+
+# --- 2026-11-29: exact-pair invariant delta (model waiver-exact-pair-delta-phase10) -------------------------------------
+# Read-only audit (qa-work/2026-11-28-weekly-blind-spot-audit): one roster member without a weekly production value (an
+# Out player in an active slot with IL full and no game in 7 days) removed player_value from the common mask, so every
+# weekly pair was CANNOT EVALUATE. In an exact pair that member's unknown value is on both sides and cancels:
+# delta production = (add - drop) / N for ADD + DROP (N held non-injury spots) and add / S for no-drop (S fixed spots).
+# The add and the selected drop still need their own values, and absolute roster-index levels that include the unknown
+# value stay null. Synthetic, name-neutral fixtures; fabricated values are audit-only proof tools, never app data.
+
+def unmeasured(row, state="stale", games=None, as_of=None):
+    """`row` without this horizon's production value, as the loader leaves it: never zero, never fabricated."""
+    row.components.player_value = None
+    row.ranking_value = row.ranking_value.model_copy(update={"value": None})
+    row.data_quality["recent"] = Evidence(state=state, source="NBA player_game_logs", as_of=as_of or NOW,
+        detail="Recent production is unavailable for this fixture.")
+    if games is not None:
+        row.recent = row.recent.model_copy(update={"games": games, "value": None})
+    row.overall_score, row.effective_weights = aggregate(row.components, WEIGHTS)
+    return row
+
+
+def blind_spot_ctx(mode="this_week", member_id=3, member_position="SF", extra=()):
+    """Full roster (PG + C + BN, plus one BN per `extra` member): a center (40), a guard (70) and a bench member without
+    a production value (no game in the last 7 days). The pool holds a valued center add (80)."""
+    drop = evidence_player(1, "C", 40, rostered=True)
+    keeper = evidence_player(2, "PG", 70, rostered=True)
+    member = unmeasured(evidence_player(member_id, member_position, 55, rostered=True))
+    add = evidence_player(11, "C", 80)
+    bench = {member_id: "BN", **{row.player_id: "BN" for row in extra}}
+    ctx = roster_ctx([drop, keeper, member, *extra], [add], slots_of(PG=1, C=1, BN=1 + len(extra)),
+        {1: "C", 2: "PG", **bench}, mode=mode)
+    assert ctx.roster_capacity.transaction_shape == "ADD_DROP"
+    return ctx, add, drop, member
+
+
+# A complete-roster comparison rounds each roster-index level to 6 decimals before differencing (up to 1e-6 of error,
+# plus 5e-7 for the net's own rounding); an exact-pair change is rounded once.
+LEVEL_ROUNDING = 2e-6
+
+
+def fabricated(values, measure):
+    """Audit-only proof tool: run `measure` with unknown production values temporarily set, then restore them."""
+    saved = [(row, row.components.player_value) for row, _ in values]
+    try:
+        for row, value in values:
+            row.components.player_value = value
+        return measure()
+    finally:
+        for row, value in saved:
+            row.components.player_value = value
+
+
+def assert_matches_every_fabricated_value(option, measure, members, combinations):
+    """The exact pair's change equals the complete-roster result for every value the unknown members could have."""
+    levels = set()
+    for combination in combinations:
+        control = fabricated(list(zip(members, combination)), measure)
+        assert control.before_score is not None and control.unmeasured_roster_player_ids == []
+        assert control.levels_unavailable_reason is None
+        assert option.net_improvement == pytest.approx(control.net_improvement, abs=LEVEL_ROUNDING), combination
+        assert option.effective_weights == control.effective_weights
+        for key in option.effective_weights:
+            assert getattr(option.component_deltas, key) == pytest.approx(
+                getattr(control.component_deltas, key), abs=LEVEL_ROUNDING), (key, combination)
+        levels.add(control.before_score)
+    assert len(levels) > 1, "the absolute level depends on the unknown values, so it is not identified"
+
+
+def test_an_unrelated_unmeasured_roster_member_cancels_from_an_exact_pair():
+    ctx, add, drop, member = blind_spot_ctx()
+    option = compare(ctx, add, drop.player_id)
+    assert option.net_improvement is not None, "SF 3's unknown value is on both sides of ADD C 11 / DROP C 1"
+    assert option.component_deltas.player_value == round((80 - 40) / 3, 6), "(add - drop) / N with N = 3, never N - 1"
+    assert_matches_every_fabricated_value(option, lambda: compare(ctx, add, drop.player_id), [member],
+        [(0,), (50,), (100,)])
+    # Levels that include the unknown value are not reported as known; the levels the member does not enter are.
+    assert (option.before_score, option.after_score) == (None, None)
+    assert (option.component_before.player_value, option.component_after.player_value) == (None, None)
+    assert (option.component_before.roster_fit, option.component_after.roster_fit) == (100, 100)
+    assert option.unmeasured_roster_player_ids == [3]
+    assert option.levels_unavailable_reason == (
+        "Roster index levels are unavailable because SF 3's weekly production value is unavailable (no game was "
+        "recorded in the last 7 days). The add/drop change remains measurable because that unchanged roster position "
+        "cancels from the comparison.")
+    assert option.reasons[0] == option.levels_unavailable_reason
+    # The explanation is built from the deltas: contributions reproduce the net and the unknown level stays null.
+    explanation = option.explanation
+    assert explanation.consistent and explanation.checks[0].passed
+    production = next(row for row in explanation.contributions if row.component == "player_value")
+    assert (production.before, production.after, production.delta) == (None, None, option.component_deltas.player_value)
+    assert sum(row.weighted_contribution for row in explanation.contributions) == pytest.approx(
+        option.net_improvement, abs=1e-5)
+    pair = enrich(ctx, add, drop.player_id)
+    assert (pair.recommended_action, pair.verdict, pair.comparison) == ("ADD", "SUPPORTED_ADD", option)
+    best = analyze_transactions(ctx).best_transaction
+    assert (best.add_player.player_id, best.drop_player.player_id, best.comparison) == (11, 1, option)
+
+
+def test_an_add_without_a_production_value_cannot_be_evaluated_and_is_never_zero_filled():
+    ctx, add, drop, member = blind_spot_ctx()
+    missing = unmeasured(evidence_player(12, "C", 80), state="missing", games=0)
+    ctx.players[12] = missing
+    gate = ("Exact-pair evidence gate: C 12 (ADD) has no supported weekly production value because no game was "
+        "recorded in the last 14 days. This exact pair cannot be measured.")
+    for drop_id in (1, 2):
+        option = compare(ctx, missing, drop_id)
+        assert option.reasons == [gate]
+        assert (option.net_improvement, option.before_score, option.after_score, option.explanation) == (
+            None, None, None, None)
+        assert option.component_deltas == Components(), "no component change is asserted for an unknown add"
+    pair = enrich(ctx, missing, drop.player_id)
+    assert pair.verdict == "CANNOT_EVALUATE" and pair.evidence_blockers[0] == gate
+    assert pair.verdict_text == f"CANNOT EVALUATE — {gate.rstrip('.')}."
+    assert enrich(ctx, missing).evidence_blockers[0] == gate, "the board card names the add and why"
+    assert all(swap.add_player.player_id != 12 for swap in analyze_transactions(ctx).top_supported_transactions)
+
+
+def test_a_selected_drop_without_a_production_value_cannot_be_evaluated_because_zero_filling_flips_the_sign():
+    ctx, add, drop, member = blind_spot_ctx()
+    gate = ("Exact-pair evidence gate: SF 3 (DROP) has no supported weekly production value because no game was "
+        "recorded in the last 7 days. This exact pair cannot be measured.")
+    option = compare(ctx, add, member.player_id)
+    assert option.reasons == [gate]
+    assert (option.net_improvement, option.before_score, option.explanation) == (None, None, None)
+    # Audit-only proof: this pair's net depends on the unknown value itself, so no value may stand in for it.
+    nets = {value: fabricated([(member, value)], lambda: compare(ctx, add, member.player_id).net_improvement)
+        for value in (0, 100)}
+    assert nets[0] > 0 > nets[100], nets
+    pair = enrich(ctx, add, member.player_id)
+    assert pair.verdict == "CANNOT_EVALUATE" and pair.verdict_text == f"CANNOT EVALUATE — {gate.rstrip('.')}."
+    assert enrich(ctx, add).comparison.player_id == drop.player_id, "the add's answer is a measurable drop"
+    analysis = analyze_transactions(ctx)
+    assert all(swap.drop_player.player_id != 3 for swap in [*analysis.top_supported_transactions,
+        *analysis.watch_transactions])
+
+
+def test_an_il_occupant_without_a_production_value_changes_nothing():
+    roster = [evidence_player(1, "C", 40, rostered=True), evidence_player(2, "PG", 70, rostered=True),
+        evidence_player(3, "SF", 55, rostered=True), unmeasured(evidence_player(4, "PF", 90, status="O", rostered=True))]
+    ctx = roster_ctx(roster, [evidence_player(11, "C", 80)], slots_of(PG=1, C=1, BN=1, IL=1),
+        {1: "C", 2: "PG", 3: "BN", 4: "IL"}, eligible={4: ["PF", "UTIL", "IL"]})
+    assert ctx.roster_capacity.transaction_shape == "ADD_DROP"
+    option = compare(ctx, ctx.players[11], 1)
+    # The IL occupant holds no non-injury spot: the swap roster is complete and its levels are reported as before.
+    assert option.before_score is not None and option.after_score is not None
+    assert option.net_improvement == round(option.after_score - option.before_score, 6)
+    assert option.component_deltas.player_value == round((80 - 40) / 3, 6)
+    il = compare(ctx, ctx.players[11], 4)
+    assert il.net_improvement is None and il.reasons == [
+        "PF 4 occupies an injury slot; dropping that player does not open a non-injury roster spot for this add."]
+    pair = enrich(ctx, ctx.players[11], 4)
+    assert pair.verdict == "CANNOT_EVALUATE"
+    assert pair.verdict_text == "CANNOT EVALUATE — PF 4: recent evidence is missing, incomplete or stale."
+
+
+def test_an_out_player_in_an_active_slot_with_il_full_keeps_capacity_and_only_his_own_pairs_unmeasured():
+    from app.features.waivers.service import injury_slot_ids, swap_roster_ids
+    roster = [evidence_player(1, "C", 40, rostered=True), evidence_player(2, "PG", 70, rostered=True),
+        unmeasured(evidence_player(3, "SG", 75, status="O", rostered=True)), evidence_player(4, "SF", 60, rostered=True),
+        unmeasured(evidence_player(5, "PF", 90, status="O", rostered=True))]
+    ctx = roster_ctx(roster, [evidence_player(11, "C", 80)], slots_of(PG=1, SG=1, C=1, BN=1, IL=1),
+        {1: "C", 2: "PG", 3: "SG", 4: "BN", 5: "IL"}, eligible={3: ["SG", "UTIL", "IL"], 5: ["PF", "UTIL", "IL"]})
+    capacity = ctx.roster_capacity
+    assert capacity.transaction_shape == "ADD_DROP" and capacity.requires_drop is True
+    assert (capacity.non_injury_capacity, capacity.occupied_roster_spots, capacity.open_roster_spots) == (4, 4, 0)
+    assert capacity.move_to_injury_slot_options == [] and capacity.injury_move_blockers[0].player_id == 3
+    assert injury_slot_ids(ctx) == {5} and swap_roster_ids(ctx) == [1, 2, 3, 4], "never relabelled as an IL occupant"
+    option = compare(ctx, ctx.players[11], 1)
+    assert option.net_improvement is not None
+    assert option.component_deltas.player_value == round((80 - 40) / 4, 6), "N stays the 4 held non-injury spots"
+    assert option.unmeasured_roster_player_ids == [3]
+    own = compare(ctx, ctx.players[11], 3)
+    assert own.net_improvement is None and own.reasons[0].startswith(
+        "Exact-pair evidence gate: SG 3 (DROP) has no supported weekly production value because ")
+    assert enrich(ctx, ctx.players[11], 5).comparison.reasons[0].startswith("PF 5 occupies an injury slot")
+    best = analyze_transactions(ctx).best_transaction
+    assert (best.add_player.player_id, best.drop_player.player_id) == (11, 1)
+
+
+def test_two_unmeasured_members_cancel_independently_for_unequal_values():
+    second = unmeasured(evidence_player(4, "PF", 65, rostered=True), state="missing", games=0)
+    ctx, add, drop, member = blind_spot_ctx(extra=(second,))
+    option = compare(ctx, add, drop.player_id)
+    assert option.net_improvement is not None
+    assert option.component_deltas.player_value == round((80 - 40) / 4, 6)
+    assert_matches_every_fabricated_value(option, lambda: compare(ctx, add, drop.player_id), [member, second],
+        [(0, 100), (100, 0), (50, 25), (13, 87), (0, 0)])
+    assert option.unmeasured_roster_player_ids == [3, 4]
+    assert option.levels_unavailable_reason == (
+        "Roster index levels are unavailable because 2 roster members' weekly production values are unavailable: SF 3 "
+        "(no game was recorded in the last 7 days); PF 4 (no game was recorded in the last 14 days). The add/drop "
+        "change remains measurable because those unchanged roster positions cancel from the comparison.")
+    for own in (3, 4):
+        assert compare(ctx, add, own).net_improvement is None
+
+
+def test_add_only_with_an_unmeasured_lineup_member_measures_the_addition_over_the_fixed_spots():
+    member = unmeasured(evidence_player(2, "SF", 60, rostered=True))
+    ctx = roster_ctx([evidence_player(1, "PG", 70, rostered=True), member], [evidence_player(11, "C", 80)],
+        slots_of(PG=1, C=1, BN=2), {1: "PG", 2: "BN"})
+    assert ctx.roster_capacity.transaction_shape == "ADD_ONLY" and ctx.roster_capacity.non_injury_capacity == 4
+    add = ctx.players[11]
+    option = compare(ctx, add, None)
+    assert option.net_improvement is not None, "SF 2 holds the same spot before and after the addition"
+    assert option.component_deltas.player_value == round(80 / 4, 6), "add / S over the fixed 4 spots"
+    assert_matches_every_fabricated_value(option, lambda: compare(ctx, add, None), [member], [(0,), (50,), (100,)])
+    assert (option.before_score, option.after_score, option.component_before.player_value) == (None, None, None)
+    assert (option.comparison_type, option.roster_spots_basis, option.unmeasured_roster_player_ids) == (
+        "ADD_ONLY", 4, [2])
+    assert option.levels_unavailable_reason.endswith(
+        "The no-drop change remains measurable because that unchanged roster position cancels from the comparison.")
+    fill = analyze_transactions(ctx).best_addition
+    assert fill.add_player.player_id == 11 and fill.comparison == option
+    missing = unmeasured(evidence_player(12, "C", 85), state="missing", games=0)
+    ctx.players[12] = missing
+    assert compare(ctx, missing, None).reasons == [
+        "Exact-pair evidence gate: C 12 (ADD) has no supported weekly production value because no game was recorded "
+        "in the last 14 days. This addition cannot be measured."]
+
+
+def test_move_to_il_then_add_is_unchanged_when_the_moved_player_has_no_production_value():
+    roster = [evidence_player(1, "PG", 70, rostered=True),
+        unmeasured(evidence_player(2, "C", 85, status="O", rostered=True)), evidence_player(3, "SF", 50, rostered=True)]
+    ctx = roster_ctx(roster, [evidence_player(11, "C", 75)], slots_of(PG=1, C=1, BN=1, IL=1),
+        {1: "PG", 2: "C", 3: "BN"}, eligible={2: ["C", "UTIL", "IL"]})
+    assert ctx.roster_capacity.transaction_shape == "MOVE_TO_IL_THEN_ADD"
+    option = compare(ctx, ctx.players[11], None)
+    # The moved player leaves the fill members, so the measured lineup is complete and its levels are reported.
+    assert option.comparison_type == "MOVE_TO_IL_THEN_ADD" and option.moved_to_injury_slot_player_id == 2
+    assert option.before_score is not None and option.after_score is not None
+    assert option.net_improvement == round(option.after_score - option.before_score, 6)
+    assert option.component_before.player_value == pytest.approx((70 + 50) / 3)
+
+
+def test_explicit_drop_with_an_open_spot_keeps_exact_pair_semantics():
+    member = unmeasured(evidence_player(3, "SF", 55, rostered=True))
+    ctx = roster_ctx([evidence_player(1, "C", 40, rostered=True), evidence_player(2, "PG", 70, rostered=True), member],
+        [evidence_player(11, "C", 80)], slots_of(PG=1, C=1, BN=2), {1: "C", 2: "PG", 3: "BN"})
+    assert ctx.roster_capacity.transaction_shape == "ADD_ONLY"
+    add = ctx.players[11]
+    option = compare(ctx, add, 1)
+    assert option.net_improvement is not None and option.comparison_type == "ADD_DROP"
+    assert option.component_deltas.player_value == round((80 - 40) / 3, 6)
+    assert_matches_every_fabricated_value(option, lambda: compare(ctx, add, 1), [member], [(0,), (50,), (100,)])
+    assert compare(ctx, add, 3).reasons[0].startswith("Exact-pair evidence gate: SF 3 (DROP) has no supported weekly")
+    detail = enrich(ctx, add, 1)
+    assert detail.comparison == option and any(reason.startswith("Dropping is optional: ") for reason in detail.reasons)
+
+
+def test_complete_rosters_keep_the_level_arithmetic_bit_for_bit():
+    """Guard (passes before and after the change): with every roster value known, every comparison is the roster-index
+    level difference, computed exactly as before."""
+    roster = [evidence_player(1, "C", 40, rostered=True), evidence_player(2, "PG", 70, rostered=True),
+        evidence_player(3, "SF", 55, rostered=True)]
+    pool = [evidence_player(11, "C", 80), evidence_player(12, "PG", 65), evidence_player(13, "SF", 30)]
+    ctx = roster_ctx(roster, pool, slots_of(PG=1, C=1, BN=1), {1: "C", 2: "PG", 3: "BN"})
+    fill_ctx = roster_ctx([evidence_player(1, "PG", 70, rostered=True), evidence_player(2, "SF", 60, rostered=True)],
+        [evidence_player(11, "C", 80)], slots_of(PG=1, C=1, BN=2), {1: "PG", 2: "BN"})
+    add_permanence = stream_add(ppg=20.0)
+    permanence, premium = permanence_ctx(add_permanence, cheap=cheap_center())
+    options = [compare(ctx, add, drop) for add in pool for drop in (1, 2, 3)]
+    options += [compare(fill_ctx, fill_ctx.players[11], None), compare(permanence, add_permanence, 1),
+        compare(permanence, add_permanence, 3)]
+    for option in options:
+        keys = list(option.effective_weights)
+        before = round(sum(getattr(option.component_before, key) * option.effective_weights[key] for key in keys), 6)
+        after = round(sum(getattr(option.component_after, key) * option.effective_weights[key] for key in keys), 6)
+        assert (option.before_score, option.after_score) == (before, after)
+        assert option.net_improvement == round(after - before, 6)
+        for key in keys:
+            assert getattr(option.component_deltas, key) == round(
+                getattr(option.component_after, key) - getattr(option.component_before, key), 6)
+        assert [(row.component, row.before, row.after) for row in option.explanation.contributions] == [
+            (key, round(getattr(option.component_before, key), 6), round(getattr(option.component_after, key), 6))
+            for key in keys]
+    blocked = compare(permanence, add_permanence, 1).explanation.permanent_drop
+    assert (blocked.permanent_cost, blocked.supported, blocked.lower_cost_drop.player_id) == (464.0, False, 3)
+
+
+def blind_spot_integrity_ctx(add):
+    """integrity_ctx's full roster plus a bench member without a production value."""
+    drop = integrity_player(1, "C", ppg=30, games=2, pct=90, schedule_pct=10, rostered=True)
+    keeper = integrity_player(2, "PG", ppg=20, games=3, pct=50, schedule_pct=50, rostered=True)
+    member = unmeasured(integrity_player(3, "SF", ppg=25, games=3, pct=75, schedule_pct=40, rostered=True))
+    ctx = roster_ctx([drop, keeper, member], [add], slots_of(PG=1, C=1, BN=1), {1: "C", 2: "PG", 3: "BN"},
+        mode="next_7_days")
+    assert ctx.roster_capacity.transaction_shape == "ADD_DROP"
+    return ctx, drop, member
+
+
+def test_the_explanation_gate_still_rejects_a_schedule_led_pair_beside_an_unmeasured_member():
+    add = integrity_player(11, "C", ppg=14, games=4, pct=70, schedule_pct=90)
+    ctx, drop, member = blind_spot_integrity_ctx(add)
+    pair = enrich(ctx, add, drop.player_id)
+    explanation = pair.comparison.explanation
+    assert pair.comparison.net_improvement is not None and pair.comparison.net_improvement > 0
+    assert explanation.refuted.keys() == {"schedule"} and not explanation.consistent
+    assert (explanation.add_window_points, explanation.drop_window_points) == (56, 60)
+    assert pair.recommended_action == "INSUFFICIENT EVIDENCE" and pair.verdict == "DO_NOT_ADD"
+    assert pair.evidence_blockers[0].startswith("Explanation-consistency gate: ")
+    for value in (0, 50, 100):
+        control = fabricated([(member, value)], lambda: enrich(ctx, add, drop.player_id))
+        assert control.comparison.explanation.reconciled_net == pytest.approx(explanation.reconciled_net,
+            abs=LEVEL_ROUNDING)
+        assert control.comparison.explanation.net_without == pytest.approx(explanation.net_without, abs=LEVEL_ROUNDING)
+        assert (control.recommended_action, control.verdict) == (pair.recommended_action, pair.verdict)
+    assert analyze_transactions(ctx).best_transaction is None
+
+
+def blind_spot_permanence_ctx(add, cheap=None):
+    """permanence_ctx's roster plus a bench center without a production value (a valued 15.0 FP/G center would be the
+    cheapest drop)."""
+    premium = permanence_player(1, "C", ppg=30.0, games=2, pct=90, schedule_pct=5, remaining=60, rostered=True)
+    guard = permanence_player(2, "PG", ppg=20, games=3, pct=50, schedule_pct=50, remaining=60, rostered=True)
+    member = unmeasured(permanence_player(4, "C", ppg=15.0, games=3, pct=40, schedule_pct=70, remaining=60,
+        rostered=True))
+    roster = [premium, guard, member, *([cheap] if cheap is not None else [])]
+    pool = [add, permanence_player(21, "C", ppg=22.0, games=1, pct=60, schedule_pct=1)]
+    assignments = {1: "C", 2: "PG", 4: "BN", **({cheap.player_id: "BN"} if cheap is not None else {})}
+    ctx = roster_ctx(roster, pool, slots_of(PG=1, C=1, BN=2 if cheap is not None else 1), assignments,
+        mode="next_7_days")
+    assert ctx.roster_capacity.transaction_shape == "ADD_DROP"
+    return ctx, premium, member
+
+
+def test_the_permanent_drop_gate_and_lower_cost_drop_hold_beside_an_unmeasured_member():
+    from app.features.waivers.service import build_board
+    add = stream_add(ppg=20.0)
+    ctx, premium, member = blind_spot_permanence_ctx(add, cheap=cheap_center())
+    nets = {pid: compare(ctx, add, pid).net_improvement for pid in (1, 3)}
+    assert nets[1] is not None and nets[1] > nets[3] > 0, "the index alone prefers dropping the premium center"
+    blocked = compare(ctx, add, 1).explanation.permanent_drop
+    assert (blocked.window_gain, blocked.permanent_cost, blocked.supported) == (20.0, 464.0, False)
+    assert blocked.lower_cost_drop.player_id == 3, "an unmeasured member is never the lower-cost drop"
+    assert compare(ctx, add, member.player_id).net_improvement is None
+    decision = enrich(ctx, add)
+    assert decision.comparison.player_id == 3 and decision.verdict == "SUPPORTED_ADD"
+    best = analyze_transactions(ctx).best_transaction
+    assert (best.add_player.player_id, best.drop_player.player_id) == (11, 3)
+    labels = {row.player_id: row.roster_decision for row in build_board(ctx, "fixture", "t1", ctx.mode, None).roster}
+    assert labels[member.player_id] == "unavailable" and labels[3] == "review_replacement"
+    # Without the cheap center there is no lower-cost drop; the unmeasured member is still never offered.
+    ctx, premium, member = blind_spot_permanence_ctx(add)
+    held = enrich(ctx, add, premium.player_id)
+    check = held.comparison.explanation.permanent_drop
+    assert (check.permanent_cost, check.supported, check.lower_cost_drop) == (464.0, False, None)
+    assert held.verdict == "DO_NOT_ADD" and held.verdict_text.endswith(
+        "No lower-cost drop has a positive measured comparison for this add.")
+
+
+@pytest.mark.parametrize("member_id, position", [(3, "SF"), (97, "PG"), (42, "C,PF"), (5, "SG,SF")])
+def test_the_rule_keys_only_on_a_missing_production_value_never_on_identity_or_position(member_id, position):
+    ctx, add, drop, member = blind_spot_ctx(member_id=member_id, member_position=position)
+    option = compare(ctx, add, drop.player_id)
+    assert option.net_improvement is not None
+    assert option.component_deltas.player_value == round((80 - 40) / 3, 6)
+    assert_matches_every_fabricated_value(option, lambda: compare(ctx, add, drop.player_id), [member], [(0,), (100,)])
+    assert option.unmeasured_roster_player_ids == [member_id]
+    assert option.levels_unavailable_reason.startswith(f"Roster index levels are unavailable because {member.player_name}'s")
+    assert compare(ctx, add, member_id).reasons[0].startswith(f"Exact-pair evidence gate: {member.player_name} (DROP)")
+
+
+def test_unknown_levels_are_null_in_the_contract_and_never_the_internal_zero_filled_level():
+    ctx, add, drop, member = blind_spot_ctx()
+    option = compare(ctx, add, drop.player_id)
+    payload = option.model_dump(mode="json")
+    assert payload["net_improvement"] is not None and payload["component_deltas"]["player_value"] is not None
+    assert (payload["before_score"], payload["after_score"]) == (None, None)
+    assert (payload["component_before"]["player_value"], payload["component_after"]["player_value"]) == (None, None)
+    assert member.player_name in payload["levels_unavailable_reason"]
+    production = next(row for row in payload["explanation"]["contributions"] if row["component"] == "player_value")
+    assert (production["before"], production["after"]) == (None, None) and production["delta"] is not None
+    zero_filled = fabricated([(member, 0)], lambda: compare(ctx, add, drop.player_id))
+    internal = {zero_filled.before_score, zero_filled.after_score, round(zero_filled.component_before.player_value, 6)}
+
+    def numbers(value):
+        if isinstance(value, dict):
+            return [number for item in value.values() for number in numbers(item)]
+        if isinstance(value, list):
+            return [number for item in value for number in numbers(item)]
+        return [round(value, 6)] if isinstance(value, float) else []
+    assert not internal & set(numbers(payload)), "the zero-filled level is internal arithmetic, never a roster index"
+
+
+# Persisted fixture: a third manager roster member on a new BN slot whose weekly production value is unavailable.
+
+MEMBER_REASONS = {
+    "STALE_LOG_IMPORT": ("stale", (1, 2, 3, 4)),
+    "NO_GAME_IN_LAST_7_DAYS": ("stale", (8, 9, 10, 11)),
+    "NO_GAME_IN_LAST_14_DAYS": ("missing", (16, 17, 18, 19)),
+    "MISSING_REQUIRED_STAT_FIELDS": ("missing", (1, 2, 3, 4)),
+    "UNRESOLVED_IDENTITY": ("missing", ()),
+}
+
+
+def add_unmeasured_member(f, reason, name="bench"):
+    """Persist `name` on a new BN slot of the manager roster with game logs that leave no weekly production value for
+    `reason`. He keeps a fresh current-season row (Season Evidence) and two scheduled games unless his identity is
+    unresolved."""
+    suffix = f.league.split(".")[1]
+
+    async def change():
+        async with SessionFactory() as session, session.begin():
+            settings = await session.get(LeagueSettings, f.league)
+            settings.roster_positions = [*settings.roster_positions, {"position": "BN", "count": "1"}]
+            now = datetime.now(timezone.utc)
+            today = now.astimezone(WAIVER_TIMEZONE).date()
+            year = today.year if today.month >= 7 else today.year - 1
+            season = f"{year}-{str(year + 1)[-2:]}"
+            yahoo_id = f"{suffix}-{name}"
+            resolved = reason != "UNRESOLVED_IDENTITY"
+            nba_id = yahoo_id if resolved else None
+            identity = PlayerIdentity(yahoo_player_id=yahoo_id, nba_player_id=nba_id, player_name=name, position="SF",
+                team=f"A{suffix[:4]}", status="O")
+            session.add(identity)
+            await session.flush()
+            f.ids[name] = identity.id
+            payload = {"player_id": yahoo_id, "name": {"full": name}, "display_position": "SF",
+                "editorial_team_abbr": f"A{suffix[:4]}", "status": None}
+            session.add(LeaguePlayer(league_key=f.league, yahoo_player_id=yahoo_id, player_identity_id=identity.id,
+                source_payload=payload, imported_at=now))
+            session.add(RosterEntry(league_key=f.league, team_key=f.team1, yahoo_player_id=yahoo_id,
+                player_identity_id=identity.id, roster_position="BN", source_payload=payload, imported_at=now))
+            if not resolved:
+                return
+            session.add(NbaPlayer(nba_player_id=nba_id, player_name=name, team_id=f"{suffix}a", team_abbreviation="A",
+                source_payload={}, imported_at=now))
+            await session.flush()
+            session.add(NbaPlayerSeasonStats(nba_player_id=nba_id, season=season, season_type="Regular Season",
+                games_played=30, games_started=20, minutes_per_game=30, usage_pct=.2, base_stats={"PTS": 25},
+                advanced_stats={}, source_payload={}, imported_at=now))
+            for index, days in enumerate(MEMBER_REASONS[reason][1]):
+                game_id, played = f"{nba_id}-{index}", today - timedelta(days=days)
+                session.add(NbaGame(game_id=game_id, season=season, game_date=played, home_team_id=f"{suffix}a",
+                    away_team_id=f"{suffix}b", source_payload={}, imported_at=now))
+                await session.flush()
+                session.add(PlayerGameLog(nba_player_id=nba_id, game_id=game_id, season=season,
+                    season_type="Regular Season", game_date=played,
+                    stats_payload={"MIN": 30} if reason == "MISSING_REQUIRED_STAT_FIELDS" else {"PTS": 30, "MIN": 30},
+                    source_payload={},
+                    imported_at=now - timedelta(days=8) if reason == "STALE_LOG_IMPORT" else now))
+            for offset in range(2):
+                session.add(PlayerSchedule(nba_player_id=nba_id, game_id=f.games[offset], season=season,
+                    game_date=today + timedelta(days=offset), team_id=f"{suffix}a", opponent_team_id=f"{suffix}b",
+                    is_home=True, game_status="Scheduled", source_payload={}, imported_at=now))
+        await engine.dispose()
+    asyncio.run(change())
+
+
+def member_gap(reason, member):
+    """The loader's most specific reason, read back from the served evidence."""
+    today = datetime.now(timezone.utc).astimezone(WAIVER_TIMEZONE).date()
+    if reason == "STALE_LOG_IMPORT":
+        return f"its game logs were last imported on {member['data_quality']['recent']['as_of'][:10]}, more than 7 days ago"
+    if reason == "NO_GAME_IN_LAST_7_DAYS":
+        return f"no game was recorded in the last 7 days (latest game {(today - timedelta(days=8)).isoformat()})"
+    return {
+        "NO_GAME_IN_LAST_14_DAYS": "no game was recorded in the last 14 days",
+        "MISSING_REQUIRED_STAT_FIELDS": "persisted NBA observations lack required scoring fields: PTS",
+        "UNRESOLVED_IDENTITY": "the Yahoo-to-NBA identity is unresolved",
+    }[reason]
+
+
+def replacements_of(f, drop, **params):
+    response = f.client.get("/api/v1/waivers/replacements", params={"drop_player_id": f.ids[drop], **params})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def impact_of(f, add, drop, **params):
+    response = f.client.get(f"/api/v1/waivers/{f.ids[add]}/impact", params={"drop_player_id": f.ids[drop], **params})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("reason", list(MEMBER_REASONS))
+def test_any_missing_weekly_value_cancels_through_the_persisted_loader_and_only_the_exact_pair_gate_blocks(persisted,
+        reason):
+    f = persisted
+    add_unmeasured_member(f, reason)
+    result = board(f)
+    roster = {row["player_id"]: row for row in result["roster"]}
+    cards = {row["player_id"]: row for row in result["candidates"]}
+    member = roster[f.ids["bench"]]
+    assert member["components"]["player_value"] is None and member["ranking_value"]["value"] is None
+    assert member["data_quality"]["recent"]["state"] == MEMBER_REASONS[reason][0]
+    assert (member["identity_mapping_state"] in {"EXACT_ID", "EXACT_NAME_TEAM", "NORMALIZED_NAME_TEAM",
+        "KNOWN_ALIAS_TEAM", "TEAM_CHANGE_SUPPORTED"}) == (reason != "UNRESOLVED_IDENTITY")
+    gap = member_gap(reason, member)
+    impact = impact_of(f, "center", "weak")
+    comparison = impact["comparison"]
+    assert comparison["net_improvement"] is not None, f"{reason}: bench cancels from ADD center / DROP weak"
+    expected = (cards[f.ids["center"]]["components"]["player_value"] - roster[f.ids["weak"]]["components"]["player_value"]) / 3
+    assert comparison["component_deltas"]["player_value"] == pytest.approx(expected, abs=1e-6)
+    assert (comparison["before_score"], comparison["after_score"]) == (None, None)
+    assert (comparison["component_before"]["player_value"], comparison["component_after"]["player_value"]) == (None, None)
+    assert comparison["unmeasured_roster_player_ids"] == [f.ids["bench"]]
+    assert f"bench's weekly production value is unavailable ({gap})" in comparison["levels_unavailable_reason"]
+    assert cards[f.ids["center"]]["comparison"]["net_improvement"] is not None
+    assert roster[f.ids["weak"]]["roster_decision"] != "unavailable"
+    assert roster[f.ids["bench"]]["roster_decision"] == "unavailable"
+    # The member's own drop is never measured: the gate names him, the side and the loader's reason.
+    own = impact_of(f, "center", "bench")
+    gate = (f"Exact-pair evidence gate: bench (DROP) has no supported weekly production value because {gap}. "
+        "This exact pair cannot be measured.")
+    assert own["comparison"]["net_improvement"] is None and own["comparison"]["reasons"] == [gate]
+    assert own["candidate"]["verdict"] == "CANNOT_EVALUATE" and own["candidate"]["evidence_blockers"][0] == gate
+    if reason == "UNRESOLVED_IDENTITY":
+        assert "bench: Yahoo-to-NBA identity is unresolved; NBA-derived evidence is not decision-eligible" in own[
+            "candidate"]["evidence_blockers"], "the existing identity gate still applies to the selected drop"
+    # An unresolved identity on the add blocks its own pairs through the same gate.
+    unmapped = impact_of(f, "unmapped", "weak")
+    assert unmapped["comparison"]["net_improvement"] is None and unmapped["comparison"]["reasons"] == [
+        "Exact-pair evidence gate: unmapped (ADD) has no supported weekly production value because the Yahoo-to-NBA "
+        "identity is unresolved. This exact pair cannot be measured."]
+    assert "unmapped: Yahoo-to-NBA identity is unresolved; NBA-derived evidence is not decision-eligible" in unmapped[
+        "candidate"]["evidence_blockers"]
+    f.no_yahoo.assert_not_called()
+
+
+def test_weekly_pairs_are_restored_while_rest_of_season_stays_a_complete_roster_comparison(persisted):
+    f = persisted
+    add_unmeasured_member(f, "NO_GAME_IN_LAST_14_DAYS")
+    weekly = impact_of(f, "center", "weak")["comparison"]
+    assert weekly["net_improvement"] is not None and weekly["before_score"] is None
+    assert weekly["unmeasured_roster_player_ids"] == [f.ids["bench"]]
+    ros = board(f, mode="ros")
+    bench = next(row for row in ros["roster"] if row["player_id"] == f.ids["bench"])
+    assert bench["components"]["player_value"] is not None, "Season Evidence values the member in Rest of Season"
+    comparison = impact_of(f, "center", "weak", mode="ros")["comparison"]
+    assert comparison["before_score"] is not None and comparison["after_score"] is not None
+    assert comparison["net_improvement"] == round(comparison["after_score"] - comparison["before_score"], 6)
+    assert comparison["component_before"]["player_value"] is not None
+    assert (comparison["unmeasured_roster_player_ids"], comparison["levels_unavailable_reason"]) == ([], None)
+    assert next(row for row in ros["candidates"] if row["player_id"] == f.ids["center"])["comparison"] is not None
+    f.no_yahoo.assert_not_called()
+
+
+def test_board_optimizer_replacements_and_impact_are_one_exact_pair_beside_an_unmeasured_member(persisted):
+    f = persisted
+    add_unmeasured_member(f, "NO_GAME_IN_LAST_7_DAYS")
+    drop_status_field(f, "star", "center", "guard", "weak", "bench")
+    reseed_season(f, "star", recent=[(day, 16) for day in range(1, 8)], earlier=[(day, 19) for day in range(20, 26)],
+        prior=(77, 30))
+    reseed_season(f, "weak", recent=[(day, 17) for day in range(1, 8)], earlier=[(day, 29.5) for day in range(20, 27)],
+        prior=(82, 20.5))
+    reseed_season(f, "center", recent=[(day, 40) for day in range(1, 8)], earlier=[(day, 38) for day in range(20, 25)],
+        prior=(70, 35))
+    analysis = f.client.get("/api/v1/waivers/transactions").json()
+    best = analysis["best_transaction"]
+    assert best is not None, "the unmeasured bench member no longer blocks every weekly pair"
+    assert (best["add_player"]["player_id"], best["drop_player"]["player_id"]) == (f.ids["center"], f.ids["weak"])
+    comparison = best["comparison"]
+    assert comparison["net_improvement"] > 0 and comparison["before_score"] is None
+    assert comparison["unmeasured_roster_player_ids"] == [f.ids["bench"]]
+    assert comparison["explanation"]["consistent"] and comparison["explanation"]["permanent_drop"] is None
+    view = board(f)
+    card = next(row for row in view["candidates"] if row["player_id"] == f.ids["center"])
+    assert (view["best_add_for_team_id"], view["best_drop_for_team_id"]) == (f.ids["center"], f.ids["weak"])
+    replacements = replacements_of(f, "weak")
+    replacement = next(row for row in replacements["candidates"] if row["player_id"] == f.ids["center"])
+    impact = impact_of(f, "center", "weak")
+    assert comparison == card["comparison"] == replacement["comparison"] == impact["comparison"]
+    answer = lambda row: (row["recommended_action"], row["recommended_action_type"], row["verdict"], row["verdict_text"])
+    assert answer(best["add_player"]) == answer(card) == answer(replacement) == answer(impact["candidate"])
+    assert best["add_player"]["verdict"] == "SUPPORTED_ADD"
+    assert replacements["drop_summary"]["decision"] == "review_replacement"
+    assert replacements["drop_summary"]["best_valid_replacement_id"] == f.ids["center"]
+    roster = {row["player_id"]: row["roster_decision"] for row in view["roster"]}
+    assert (roster[f.ids["weak"]], roster[f.ids["bench"]]) == ("review_replacement", "unavailable")
+    options = {row["player_id"]: row for row in view["decision_support"]["options"]}
+    assert options[f.ids["center"]]["classification"] == "SUPPORTED_ACTION"
+    own = replacements_of(f, "bench")
+    assert own["drop_summary"]["decision"] == "unavailable"
+    assert "bench (DROP) has no supported weekly production value because no game was recorded in the last 7 days" in (
+        own["drop_summary"]["headline"])
+    assert all(row["comparison"]["net_improvement"] is None for row in own["candidates"])
+    f.no_yahoo.assert_not_called()

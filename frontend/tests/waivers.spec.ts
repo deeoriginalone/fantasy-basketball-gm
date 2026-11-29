@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
-const VERSION = "waiver-permanent-drop-phase9";
+const VERSION = "waiver-exact-pair-delta-phase10";
 type Scenario = "add_only" | "move" | "two" | "full" | "hold_watch" | "undetermined" | "stale" | "unavailable";
 
 const evidence = { state: "partial", source: "Persisted NBA", as_of: "2026-10-25T00:00:00Z", detail: "Partial schedule and coverage." };
@@ -1609,4 +1609,120 @@ test("a weekly stream's permanent drop is quantified: the best move's drop cost,
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(opener).toBeFocused();
+});
+
+test("an exact pair beside an unmeasured roster member shows its measured net with unavailable levels on every surface, and that member's own drop cannot be evaluated", async ({ page }) => {
+  // 2026-11-29 exact-pair delta (model waiver-exact-pair-delta-phase10). Synthetic fixture: an unchanged roster member
+  // without a weekly production value cancels from every pair that keeps him, so the backend returns the exact net with
+  // null roster-index levels and a reason; Bench Forward stands in for a selected drop without a value.
+  scenario = "full";
+  boardPair = [1, 2];
+  const reason = "Roster index levels are unavailable because Out Wing's weekly production value is unavailable (no game was "
+    + "recorded in the last 7 days (latest game 2026-11-20)). The add/drop change remains measurable because that unchanged "
+    + "roster position cancels from the comparison.";
+  const gate = "Exact-pair evidence gate: Bench Forward (DROP) has no supported weekly production value because no game was "
+    + "recorded in the last 7 days (latest game 2026-11-20). This exact pair cannot be measured.";
+  const base = drop(2, .304445);
+  const measured = { ...base, before_score: null, after_score: null,
+    component_before: { ...components, roster_fit: 100, player_value: null }, component_after: { ...components, roster_fit: 100, player_value: null },
+    component_deltas: { ...components, roster_fit: 0, player_value: .730668 }, effective_weights: { roster_fit: .583333, player_value: .416667 },
+    unmeasured_roster_player_ids: [7], levels_unavailable_reason: reason, reasons: [reason, ...base.reasons],
+    explanation: { ...base.explanation, contributions: [
+      { component: "roster_fit", before: 100, after: 100, delta: 0, effective_weight: .583333, weighted_contribution: 0 },
+      { component: "player_value", before: null, after: null, delta: .730668, effective_weight: .416667, weighted_contribution: .304445 }] } };
+  const verdictText = "SUPPORTED ADD — ADD Available Center / DROP Weak Guard, net +0.30 roster-index points.";
+  const supportedAdd = player(1, "Available Center", measured, { verdict: "SUPPORTED_ADD", verdict_text: verdictText,
+    recommended_action: "ADD", recommended_action_type: "ADD_DROP", evidence_blockers: [] });
+  const unmeasurable = { ...drop(4), before_score: null, after_score: null, net_improvement: null, effective_weights: {},
+    component_deltas: { roster_fit: null, player_value: null, opportunity: null, schedule: null, acquisition_value: null },
+    reasons: [gate], explanation: null };
+  const ownVerdict = `CANNOT EVALUATE — ${gate.slice(0, -1)}.`;
+  await page.route("**/api/v1/waivers/transactions?**", (route) => route.fulfill({ json: {
+    ...transactions(), decision: "ADD", recommended_action_type: "ADD_DROP", action_label: "ADD Available Center + DROP Weak Guard: Your roster is full.",
+    best_transaction: { ...swap(), decision: "ADD", drop_player: roster[0], comparison: measured, add_player: supportedAdd },
+  } }));
+  await page.route("**/api/v1/waivers/replacements?**", async (route) => {
+    const url = new URL(route.request().url());
+    expect(route.request().method()).toBe("GET");
+    const dropId = Number(url.searchParams.get("drop_player_id"));
+    const mode = url.searchParams.get("mode") ?? "this_week";
+    if (dropId === 4) {
+      await route.fulfill({ json: { ...board(mode, 4), best_add_for_team_id: null, top_measured_candidate_id: null,
+        selected_player_result: "CANNOT EVALUATE",
+        candidates: [player(1, "Available Center", unmeasurable, { verdict: "CANNOT_EVALUATE", verdict_text: ownVerdict,
+          recommended_action: "INSUFFICIENT EVIDENCE", recommended_action_type: "INSUFFICIENT_EVIDENCE", evidence_blockers: [gate] })],
+        drop_summary: { drop_player_id: 4, drop_player_name: "Bench Forward", decision: "unavailable", result: "CANNOT EVALUATE",
+          headline: `No measured comparison exists for DROP Bench Forward: ${gate.slice(0, -1)}.`, best_valid_replacement_id: null,
+          watch_candidate_id: null, highest_raw_comparison: null } } });
+      return;
+    }
+    await route.fulfill({ json: { ...board(mode, 2), candidates: [supportedAdd], best_add_for_team_id: 1, top_measured_candidate_id: 1,
+      selected_player_result: "ADD",
+      drop_summary: { drop_player_id: 2, drop_player_name: "Weak Guard", decision: "review_replacement", result: "ADD", headline: verdictText,
+        best_valid_replacement_id: 1, watch_candidate_id: null, highest_raw_comparison: null } } });
+  });
+  await page.route("**/api/v1/waivers/*/impact?**", async (route) => {
+    const url = new URL(route.request().url());
+    expect(route.request().method()).toBe("GET");
+    expect(url.searchParams.get("drop_player_id")).toBe("2");
+    await route.fulfill({ json: { league_key: "478.l.50505", team_key: "478.l.50505.t.9", mode: url.searchParams.get("mode"),
+      model_version: VERSION, candidate: supportedAdd, comparison: measured, limitations: [] } });
+  });
+  await page.goto("/waivers");
+  const best = section(page, "BEST MOVES RIGHT NOW");
+  await expect(best.getByRole("heading", { name: "ADD: Available Center", exact: true })).toBeVisible();
+  await expect(page.getByText(/incompatible model|does not match this page version/)).toHaveCount(0);
+  await expect(best).toContainText("DROP: Weak Guard");
+  await expect(best.locator(".waiver-verdict")).toHaveText("SUPPORTED ADD");
+  await expect(best).toContainText("Net (exact pair)+0.30 index points");
+  await best.locator("details").filter({ hasText: "Exact calculation, risks and role evidence" }).locator("summary").first().click();
+  await expect(best).toContainText("Exact roster model index: Unavailable → Unavailable (+0.304445); descriptive, not projected fantasy points.");
+  await expect(best.locator(".waiver-levels-note")).toHaveText(reason);
+  await expect(best.locator(".waiver-contrib-table tr").filter({ hasText: "player value" }).locator("td"))
+    .toHaveText(["Unavailable", "Unavailable", "+0.7307", "41.67%", "+0.304445"]);
+  await expect(best).not.toContainText(/NaN|undefined/);
+  await expect(section(page, "OTHER GOOD OPTIONS").locator(".waiver-option-card").first()).toBeVisible();
+  await expectNoBlockingOverflow(page);
+  await expectAccessible(page);
+  // Compare a Specific Drop: the measured pair against Weak Guard shows unavailable levels, the exact net and the reason.
+  const compare = section(page, "COMPARE A SPECIFIC DROP");
+  await openDropPicker(page);
+  await compare.getByRole("radio", { name: /Weak Guard/ }).check();
+  await expect(compare.locator(".waiver-drop-answer .waiver-outcome")).toHaveText("ADD");
+  const card = compare.locator(".waiver-replacement-card").first();
+  await expect(card).toContainText("Selected dropWeak Guard");
+  await expect(card).toContainText("Roster beforeUnavailable");
+  await expect(card).toContainText("Roster afterUnavailable");
+  await expect(card).toContainText("Net improvement+0.30 index points");
+  await expect(card.locator(".waiver-levels-note")).toHaveText(reason);
+  await expectNoBlockingOverflow(page);
+  await expectAccessible(page);
+  // Analyze (keyboard): the dialog shows the same exact pair; Escape returns focus to the opener.
+  const opener = card.getByRole("button", { name: "Analyze option: Available Center" });
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Player impact analysis" });
+  await expect(dialog.getByRole("button", { name: "Close analysis" })).toBeFocused();
+  await expect(dialog).toContainText("Add Available Center; drop Weak Guard.");
+  await expect(dialog).toContainText("Roster beforeUnavailable");
+  await expect(dialog).toContainText("Net model improvement+0.30 index points");
+  await expect(dialog.locator(".waiver-levels-note")).toHaveText(reason);
+  expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await expectAccessible(page);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
+  // The member's own drop is never measured: CANNOT EVALUATE with the exact-pair reason, never a tradeoff.
+  await openDropPicker(page);
+  await compare.getByRole("radio", { name: /Bench Forward/ }).check();
+  const answer = compare.locator(".waiver-drop-answer");
+  await expect(answer.locator(".waiver-outcome")).toHaveText("CANNOT EVALUATE");
+  await expect(answer).toContainText(`No measured comparison exists for DROP Bench Forward: ${gate.slice(0, -1)}.`);
+  const own = compare.locator(".waiver-replacement-card").first();
+  await expect(own.locator(".waiver-verdict").first()).toHaveText("CANNOT EVALUATE");
+  await expect(own.locator(".waiver-outcome")).toHaveText(`Cannot evaluate this pair. ${gate}`);
+  await expect(own).toContainText("Net improvementUnavailable");
+  await expect(own).not.toContainText("No measured improvement");
+  await expectNoBlockingOverflow(page);
+  await expectAccessible(page);
 });

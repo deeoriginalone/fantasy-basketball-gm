@@ -959,8 +959,14 @@ def status_gate_note(gaps: list[str]) -> str:
         "not healthy, so strong recommendations are blocked.")
 
 
+EXACT_PAIR_GATE = "Exact-pair evidence gate"
+
+
 def gate_category(note: str, mode: Mode) -> str:
     """Aggregate reason counts group the player-specific gate notes under one shared reason."""
+    if note.startswith(f"{EXACT_PAIR_GATE}: "):
+        return (f"{EXACT_PAIR_GATE}: the add or the selected drop has no supported production value for this horizon "
+            "(missing, stale or unresolved evidence)")
     if note.startswith("Sample gate: "):
         return ("Sample gate: fewer than 7 games this season" if mode == "ros"
             else "Sample gate: recent sample below the supported tier (under 7 games in the last 14 days or this season, and not corroborated)")
@@ -1304,12 +1310,75 @@ def roster_components(ctx: Context, roster: list[Candidate], keys: list[str]) ->
     return Components(**values)
 
 
+def common_mask(weights: dict[str, float], rows: list[Candidate], roster_ids: set[int]) -> list[str]:
+    """The fixed common component mask and normalization basis of every comparison: components with a positive weight
+    measured for every comparable row. A roster member without a production value does not remove player_value: his
+    unknown value sits on both sides of every comparison that keeps him and cancels from the change, while the add and
+    a selected drop still need their own values (exact_pair_gap). Optional components keep the every-row rule."""
+    return [key for key in COMPONENTS if weights[key] > 0 and rows and all(
+        getattr(row.components, key) is not None for row in rows
+        if key != "player_value" or row.player_id not in roster_ids)]
+
+
 def _comparison_keys(ctx: Context, rows: list[Candidate]) -> list[str]:
     # A fixed common mask and normalization basis is used on BOTH sides of a comparison.
-    return ctx.comparison_keys if ctx.comparison_keys is not None else [
-        key for key in COMPONENTS if ctx.weights[key] > 0
-        and all(row.components.model_dump()[key] is not None for row in rows)
-    ]
+    return ctx.comparison_keys if ctx.comparison_keys is not None else common_mask(ctx.weights, rows, set(ctx.roster_ids))
+
+
+def production_gap(ctx: Context, row: Candidate) -> str:
+    """Why `row` has no production value in this horizon: the most specific evidence the loader recorded."""
+    if not identity_is_supported(row):
+        return "the Yahoo-to-NBA identity is unresolved"
+    ros = ctx.mode == "ros"
+    quality = row.data_quality.get("ros" if ros else "recent")
+    state = quality.state if quality is not None else "missing"
+    if state == "unsupported":
+        return "persisted Yahoo points modifiers are unavailable"
+    if state == "stale" and quality.as_of is not None and ctx.now - quality.as_of > timedelta(days=7):
+        source = "Season Evidence was" if ros else "its game logs were"
+        return f"{source} last imported on {quality.as_of.date().isoformat()}, more than 7 days ago"
+    if state == "stale" and not ros:
+        latest = next((window.latest_game for window in (row.form.windows if row.form is not None else [])
+            if window.key == "LAST_14_DAYS"), None)
+        return "no game was recorded in the last 7 days" + (f" (latest game {latest.isoformat()})" if latest else "")
+    if state == "missing" and not ros and row.recent.games == 0:
+        return "no game was recorded in the last 14 days"
+    detail = quality.detail if quality is not None else ""
+    if " because " in detail and not detail.endswith("could not be calculated."):
+        return detail.split(" because ", 1)[1].rstrip(".")
+    if not ros and row.ranking_value.label.startswith("Season production unavailable: "):
+        return row.ranking_value.label.removeprefix("Season production unavailable: ").rstrip(".")
+    return "its production evidence is missing, incomplete or stale"
+
+
+def _production_horizon(ctx: Context) -> str:
+    return "Season Evidence" if ctx.mode == "ros" else "weekly"
+
+
+def exact_pair_gap(ctx: Context, add: Candidate, drop: Candidate | None) -> str | None:
+    """Exact-pair mandatory evidence: the add and the selected drop each need this horizon's production value. Only an
+    unchanged roster member's unknown value cancels from a comparison; the add's or the drop's never does."""
+    horizon = _production_horizon(ctx)
+    missing = [f"{row.player_name} ({side}) has no supported {horizon} production value because {production_gap(ctx, row)}"
+        for row, side in ((add, "ADD"), (drop, "DROP")) if row is not None and row.components.player_value is None]
+    if not missing:
+        return None
+    return (f"{EXACT_PAIR_GATE}: {'; '.join(missing)}. "
+        f"{'This exact pair' if drop is not None else 'This addition'} cannot be measured.")
+
+
+def levels_unavailable_note(ctx: Context, members: list[Candidate], change: str) -> str:
+    """Why a measured comparison reports no roster-index levels: they include unknown production values."""
+    horizon = _production_horizon(ctx)
+    if len(members) == 1:
+        row = members[0]
+        return (f"Roster index levels are unavailable because {row.player_name}'s {horizon} production value is "
+            f"unavailable ({production_gap(ctx, row)}). The {change} remains measurable because that unchanged roster "
+            "position cancels from the comparison.")
+    listed = "; ".join(f"{row.player_name} ({production_gap(ctx, row)})" for row in members)
+    return (f"Roster index levels are unavailable because {len(members)} roster members' {horizon} production values "
+        f"are unavailable: {listed}. The {change} remains measurable because those unchanged roster positions cancel "
+        "from the comparison.")
 
 
 def _scores(ctx: Context, before_total: Components, after_total: Components, keys: list[str]) -> tuple[
@@ -1324,6 +1393,30 @@ def _scores(ctx: Context, before_total: Components, after_total: Components, key
     after_score = round(sum(after_values[key] * effective[key] for key in keys), 6)
     deltas = Components(**{key: round(after_values[key] - before_values[key], 6) for key in keys})
     return before_score, after_score, round(after_score - before_score, 6), deltas, effective
+
+
+def _level_changes(before: Components, after: Components, keys: list[str], production: float) -> dict[str, float] | None:
+    """Per-component roster changes with the production change given directly (its levels include unknown values that
+    cancel); None when another component's level is unknown, exactly as a level comparison would be."""
+    changes: dict[str, float] = {}
+    for key in keys:
+        start, end = getattr(before, key), getattr(after, key)
+        if key == "player_value":
+            changes[key] = production
+        elif start is None or end is None:
+            return None
+        else:
+            changes[key] = end - start
+    return changes
+
+
+def _change_scores(ctx: Context, changes: dict[str, float], keys: list[str]) -> tuple[float, Components, dict[str, float]]:
+    """Net, component deltas and effective weights straight from the per-component changes, with the same weights and
+    renormalization as _scores; used only when absolute levels are not identified."""
+    denominator = sum(ctx.weights[key] for key in keys)
+    effective = {key: ctx.weights[key] / denominator for key in keys}
+    net = round(fsum(changes[key] * effective[key] for key in keys), 6)
+    return net, Components(**{key: round(changes[key], 6) for key in keys}), effective
 
 
 def _slot_counts(ctx: Context, roster: list[Candidate]) -> int | None:
@@ -1373,11 +1466,37 @@ def _compare_pair(ctx: Context, player: Candidate, drop_id: int) -> DropOption:
     keys = _comparison_keys(ctx, [*roster, player])
     before_total, slots_before, uncovered_before = _swap_baseline(ctx, roster, keys)
     after_total = roster_components(ctx, after, keys)
+    gap = exact_pair_gap(ctx, player, dropped)
+    # Members holding the same spot before and after: an unknown production value cancels from this exact pair.
+    unmeasured = [row for row in roster if row.player_id != drop_id and row.components.player_value is None]
     before_score = after_score = net = None
     deltas = Components()
     effective: dict[str, float] = {}
-    if ctx.roster_ready and player.eligible and {"roster_fit", "player_value"} <= set(keys):
-        before_score, after_score, net, deltas, effective = _scores(ctx, before_total, after_total, keys)
+    recompute = None
+    if ctx.roster_ready and player.eligible and gap is None and {"roster_fit", "player_value"} <= set(keys):
+        if not unmeasured:
+            before_score, after_score, net, deltas, effective = _scores(ctx, before_total, after_total, keys)
+            recompute = lambda subset: _scores(ctx, before_total, after_total, subset)[2]
+        else:
+            changes = _level_changes(before_total, after_total, keys,
+                (player.components.player_value - dropped.components.player_value) / len(roster))
+            if changes is not None:
+                net, deltas, effective = _change_scores(ctx, changes, keys)
+                recompute = lambda subset: _change_scores(ctx, changes, subset)[0]
+    levels_note = levels_unavailable_note(ctx, unmeasured, "add/drop change") if net is not None and unmeasured else None
+    if net is not None:
+        reasons = [
+            "Before/after scores are 0-100 roster indices: mean player components over players holding non-injury roster spots, with positional fit measured once as the percentage of starting slots coverable by lineup-eligible players.",
+            "Both sides use the same weights and fixed league production percentiles. Fully covered lineups receive no extra fit gain from reassignment.",
+            f"Common measured components: {', '.join(keys)}.",
+            "Net improvement is a model-index difference, not a forecast of fantasy points.",
+        ]
+        if levels_note is not None:
+            reasons.insert(0, levels_note)
+    elif ctx.roster_ready and player.eligible and gap is not None:
+        reasons = [gap]
+    else:
+        reasons = ["Swap impact unavailable: fresh manager roster, positional eligibility and supported player values for every roster member are required."]
     target = None
     if ctx.slots:
         target = newly_covered_slot(
@@ -1397,19 +1516,16 @@ def _compare_pair(ctx: Context, player: Candidate, drop_id: int) -> DropOption:
         starting_slots_after=_slot_counts(ctx, after),
         starting_slots_required=len(ctx.slots) or None,
         comparison_type="ADD_DROP", target_roster_position=target,
-        reasons=[
-            "Before/after scores are 0-100 roster indices: mean player components over players holding non-injury roster spots, with positional fit measured once as the percentage of starting slots coverable by lineup-eligible players.",
-            "Both sides use the same weights and fixed league production percentiles. Fully covered lineups receive no extra fit gain from reassignment.",
-            f"Common measured components: {', '.join(keys)}.",
-            "Net improvement is a model-index difference, not a forecast of fantasy points.",
-        ] if net is not None else ["Swap impact unavailable: fresh manager roster, positional eligibility and supported player values for every roster member are required."],
+        unmeasured_roster_player_ids=[row.player_id for row in unmeasured] if levels_note is not None else [],
+        levels_unavailable_reason=levels_note,
+        reasons=reasons,
     )
     if net is not None:
         option.explanation = explain_comparison(
             mode=ctx.mode, add=player, drop=dropped, comparison=option,
             window=(player.schedule.window_start, player.schedule.window_end),
             omitted=omitted_components(ctx, list(effective)),
-            recompute=lambda subset: _scores(ctx, before_total, after_total, subset)[2],
+            recompute=recompute,
             replacement=None if ctx.mode == "ros" else lambda: replacement_level(ctx))
         blocked = permanent_drop_blocked(option.explanation)
         if blocked is not None:
@@ -1550,12 +1666,24 @@ def _compare_no_drop(ctx: Context, player: Candidate) -> DropOption:
     keys = _comparison_keys(ctx, [*members, player])
     before_total, slots_before, uncovered_before = _fill_baseline(ctx, members, keys, spots)
     after_total = _fill_components(ctx, after, keys, spots)
+    gap = exact_pair_gap(ctx, player, None)
+    # Lineup members stay in their spots: an unknown production value cancels from the no-drop change.
+    unmeasured = [row for row in members if row.components.player_value is None]
     before_score = after_score = net = None
     deltas = Components()
     effective: dict[str, float] = {}
+    recompute = None
     possible = bool(spots) and open_before is not None and open_before >= 1
-    if possible and ctx.roster_ready and player.eligible and {"roster_fit", "player_value"} <= set(keys):
-        before_score, after_score, net, deltas, effective = _scores(ctx, before_total, after_total, keys)
+    if possible and ctx.roster_ready and player.eligible and gap is None and {"roster_fit", "player_value"} <= set(keys):
+        if not unmeasured:
+            before_score, after_score, net, deltas, effective = _scores(ctx, before_total, after_total, keys)
+            recompute = lambda subset: _scores(ctx, before_total, after_total, subset)[2]
+        else:
+            changes = _level_changes(before_total, after_total, keys, player.components.player_value / spots)
+            if changes is not None:
+                net, deltas, effective = _change_scores(ctx, changes, keys)
+                recompute = lambda subset: _change_scores(ctx, changes, subset)[0]
+    levels_note = levels_unavailable_note(ctx, unmeasured, "no-drop change") if net is not None and unmeasured else None
     target = None
     if ctx.slots:
         target = newly_covered_slot(uncovered_before, uncovered_slots(after, ctx.slots), player) or "BN"
@@ -1570,8 +1698,12 @@ def _compare_no_drop(ctx: Context, player: Candidate) -> DropOption:
         if move is not None:
             reasons.insert(1, (f"Baseline assumes {move.player_name} moves from {move.from_slot} to {move.to_slot} first; "
                 f"{move.player_name} stays on the roster. This is not a drop, and it depends on Yahoo currently allowing the IL placement."))
+        if levels_note is not None:
+            reasons.insert(0, levels_note)
     elif not possible:
         reasons = ["No-drop impact unavailable: persisted Yahoo slot evidence does not establish an open non-injury roster spot."]
+    elif ctx.roster_ready and player.eligible and gap is not None:
+        reasons = [gap]
     else:
         reasons = ["No-drop impact unavailable: fresh manager roster, positional eligibility and supported values for every measured lineup player are required."]
     option = DropOption(
@@ -1589,6 +1721,8 @@ def _compare_no_drop(ctx: Context, player: Candidate) -> DropOption:
         target_roster_position=target, roster_spots_basis=spots,
         open_roster_spots_before=open_before if possible else None,
         open_roster_spots_after=open_before - 1 if possible else None,
+        unmeasured_roster_player_ids=[row.player_id for row in unmeasured] if levels_note is not None else [],
+        levels_unavailable_reason=levels_note,
         reasons=reasons,
     )
     if net is not None:
@@ -1596,7 +1730,7 @@ def _compare_no_drop(ctx: Context, player: Candidate) -> DropOption:
             mode=ctx.mode, add=player, drop=None, comparison=option,
             window=(player.schedule.window_start, player.schedule.window_end),
             omitted=omitted_components(ctx, list(effective)),
-            recompute=lambda subset: _scores(ctx, before_total, after_total, subset)[2])
+            recompute=recompute)
     return option
 
 
@@ -1844,6 +1978,11 @@ def enrich(ctx: Context, player: Candidate, drop_id: int | None = None) -> Candi
     for key in ("settings", "roster"):
         if ctx.quality.get(key) is None or ctx.quality[key].state != "available":
             blockers.append(f"{key} evidence is missing or stale")
+    if result.comparison is not None and result.net_improvement is None:
+        # The add's or the selected drop's own missing production value is why this exact comparison has no impact.
+        gap = exact_pair_gap(ctx, result, selected)
+        if gap is not None and result.comparison.reasons[:1] == [gap]:
+            blockers.append(gap)
     compared = [result] + ([selected] if selected else [])
     for row in compared:
         if not identity_is_supported(row):
@@ -2826,8 +2965,7 @@ async def load_context(session: AsyncSession, league_key: str, team_key: str, mo
         else [players[pid] for pid in swap_roster_ids(ctx)])
     comparable = measured_roster + [row for row in players.values()
         if row.eligible and row.components.player_value is not None and row.components.roster_fit is not None]
-    ctx.comparison_keys = [key for key in COMPONENTS if weights[key] > 0
-        and comparable and all(getattr(row.components, key) is not None for row in comparable)]
+    ctx.comparison_keys = common_mask(weights, comparable, set(manager_ids))
     ctx.team_needs = analyze_team_needs(
         capacity=roster_capacity, players=players, roster_ids=manager_ids, starting_slots=needs_slots,
         mode=mode, window_start=today, window_end=window_end,
