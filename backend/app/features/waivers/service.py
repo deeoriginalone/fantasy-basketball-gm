@@ -16,8 +16,8 @@ from sqlalchemy import and_, case, func, literal, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.numeric import numeric_value as _numeric
 from app.core.timing import record_count, record_phase
-from app.features.championship.service import _numeric
 from app.features.leagues.models import League, Team
 from app.features.nba.models import (
     NbaGame, NbaPlayer, NbaPlayerSeasonStats, NbaTeam, PlayerGameLog, PlayerSchedule,
@@ -81,7 +81,6 @@ from app.features.waivers.contracts import (
     OptionGroups,
     PotentialNbaMatch,
     ProductionCoverage,
-    RankingEvidence,
     RawModelComparison,
     RecentForm,
     RootCause,
@@ -99,7 +98,6 @@ from app.features.waivers.contracts import (
     TransactionAnalysis,
     TransactionShape,
     TransactionVerdict,
-    ValueEvidence,
     WaiverBoard,
     WaiverCoverage,
     WaiverImpact,
@@ -122,7 +120,18 @@ from app.features.waivers.explanation import (
     permanent_drop_verdict,
     signed,
 )
-from app.features.waivers.production import PRIOR_GAMES, season_blend
+# The canonical valuation lives in production.py; explicit aliases preserve prior service compatibility exports.
+from app.features.waivers.production import (
+    PRIOR_GAMES as PRIOR_GAMES,
+    SEASON_BLEND_LABEL as SEASON_BLEND_LABEL,
+    SeasonBucketTotals as SeasonBucketTotals,
+    freshness as freshness,
+    log_average as log_average,
+    numeric_stats as numeric_stats,
+    player_value as player_value,
+    production as production,
+    season_blend as season_blend,
+)
 from app.features.waivers.sample import (
     SAMPLE_POLICY,
     SAMPLE_TIER_LABELS,
@@ -169,12 +178,6 @@ BOARD_CANDIDATE_LIMIT = 12
 
 def evidence(state: str, source: str, as_of: datetime | None, detail: str) -> Evidence:
     return Evidence(state=state, source=source, as_of=as_of, detail=detail)
-
-
-def freshness(as_of: datetime | None, now: datetime, days: int = 1) -> str:
-    if as_of is None:
-        return "missing"
-    return "stale" if now - as_of > timedelta(days=days) else "available"
 
 
 def coverage_metric(count: int, total: int) -> CoverageMetric:
@@ -400,12 +403,6 @@ def scoring_fields(scoring: dict[str, Any]) -> dict[str, float] | None:
     return dict(fields)
 
 
-def production(stats: dict[str, float], fields: dict[str, float] | None) -> float | None:
-    if not fields or any(field not in stats for field, weight in fields.items() if weight != 0):
-        return None
-    return sum(stats[field] * weight for field, weight in fields.items() if weight != 0)
-
-
 def production_detail(
     stats: dict[str, float],
     fields: dict[str, float] | None,
@@ -527,24 +524,6 @@ def acquisition_context_for(league: League, team: Team | None, now: datetime, ru
     )
 
 
-def numeric_stats(payload: dict[str, Any]) -> dict[str, float]:
-    return {key: number for key, value in payload.items() if (number := _numeric(value)) is not None}
-
-
-@dataclass(frozen=True)
-class SeasonBucketTotals:
-    """A player's current-season games before the last 14 days: count, Yahoo FP/G (None when any game lacks a scoring
-    field as a JSON number: the bucket fails honestly, never zero-filled) and first/last game date."""
-    games: int = 0
-    value: float | None = None
-    first: date | None = None
-    last: date | None = None
-
-
-SEASON_BLEND_LABEL = (f"Season blend: every current-season game counts once (last 14 days and earlier this season) and "
-    f"the fresh prior season counts as {PRIOR_GAMES} games; historical, not a projection or calibrated confidence")
-
-
 def earlier_season_query(nba_ids: set[str], season: str, before: date, fields: dict[str, float]):
     """Per player, the regular-season games of `season` before `before`: one aggregate row (games, complete games,
     Yahoo points, first and last date) instead of every game's payload. A game is complete when every nonzero-weight
@@ -559,13 +538,6 @@ def earlier_season_query(nba_ids: set[str], season: str, before: date, fields: d
         PlayerGameLog.nba_player_id.in_(nba_ids), PlayerGameLog.season == season,
         PlayerGameLog.season_type == "Regular Season", PlayerGameLog.game_date < before,
     ).group_by(PlayerGameLog.nba_player_id)
-
-
-def log_average(logs: list[PlayerGameLog]) -> dict[str, float]:
-    if not logs:
-        return {}
-    fields = set.intersection(*(set(numeric_stats(row.stats_payload)) for row in logs))
-    return {field: mean(float(row.stats_payload[field]) for row in logs) for field in fields}
 
 
 ROLE_METHOD = (
@@ -2700,24 +2672,14 @@ async def load_context(session: AsyncSession, league_key: str, team_key: str, mo
         availability_as_of = oldest_snapshot if availability in {"free_agent", "waivers", "unrostered"} else imported_at
         form_logs = logs_by_id.get(identity.nba_player_id, [])
         recent_logs = [row for row in form_logs if row.game_date >= recent_start]
-        recent_stats = log_average(recent_logs)
         historical = stats_by_id.get(identity.nba_player_id)
-        historical_stats = numeric_stats(historical.base_stats) if historical else {}
-        recent = ValueEvidence(value=production(recent_stats, fields), games=len(recent_logs), season=season,
-            per_game_stats=recent_stats, label="Last 14 calendar days of persisted regular-season NBA games; points per game under Yahoo rules",
-            sample_label=sample_label(len(recent_logs)))
-        ros = ValueEvidence(value=production(historical_stats, fields), games=historical.games_played if historical else 0,
-            season=historical.season if historical else None, per_game_stats=historical_stats,
-            label="Season Evidence: persisted regular-season historical fantasy points per game; not a projection",
-            sample_label=sample_label(historical.games_played if historical else 0))
-        for value_evidence in (recent, ros):
-            value_evidence.scoring_weights = fields or {}
-            if value_evidence.value is not None and fields:
-                value_evidence.scoring_contributions = {
-                    field: value_evidence.per_game_stats[field] * weight
-                    for field, weight in fields.items() if weight != 0
-                }
-        current_games = historical.games_played if historical and historical.season == season else len(recent_logs)
+        earlier = earlier_by_id.get(identity.nba_player_id, SeasonBucketTotals()) if identity.nba_player_id else SeasonBucketTotals()
+        # The canonical per-player valuation (production.player_value): recent and season evidence, their quality
+        # states and the ranking value. Pure: every input is already loaded above.
+        valuation = player_value(mode=mode, season=season, fields=fields, recent_logs=recent_logs,
+            historical=historical, prior=prior_by_id.get(identity.nba_player_id), earlier=earlier, now=now, today=today)
+        recent, ros, current_games = valuation.recent, valuation.ros, valuation.current_games
+        recent_stats, historical_stats = valuation.recent_stats, valuation.season_stats
         opportunity = current_role(recent_logs, historical, season, now, today)
         role = opportunity.current_role
         nba_team = (
@@ -2764,24 +2726,9 @@ async def load_context(session: AsyncSession, league_key: str, team_key: str, mo
             "UNRECOGNIZED_STATUS" if not status_is_supported(status) else
             "STATUS_PRESENT"
         )
-        recent_as_of = min((row.imported_at for row in recent_logs), default=None)
-        recent_state = freshness(recent_as_of, now, 7)
-        if recent_logs and max(row.game_date for row in recent_logs) < today - timedelta(days=7):
-            recent_state = "stale"
-        recent_quality_state = (
-            "unsupported" if fields is None
-            else "stale" if recent_state == "stale"
-            else "available" if recent.value is not None
-            else "missing"
-        )
-        season_freshness = freshness(historical.imported_at, now, 7) if historical else "missing"
-        season_quality_state = (
-            "unsupported" if fields is None
-            else "stale" if season_freshness == "stale"
-            else "available" if ros.value is not None
-            else "missing"
-        )
-        value = ros if mode == "ros" else recent
+        recent_as_of = valuation.recent_as_of
+        recent_quality_state = valuation.recent_quality_state
+        season_quality_state = valuation.season_quality_state
         eligible = availability_class_value in ACTIONABLE_AVAILABILITY
         quality_fields = {
             "identity": evidence("available" if mapping_state in {"EXACT_ID", "EXACT_NAME_TEAM", "NORMALIZED_NAME_TEAM", "KNOWN_ALIAS_TEAM", "TEAM_CHANGE_SUPPORTED"} else "partial", "Yahoo/NBA identity mapping", imported_at, mapping_reason),
@@ -2819,34 +2766,7 @@ async def load_context(session: AsyncSession, league_key: str, team_key: str, mo
             "roster_fit": quality["roster"],
             "acquisition_value": quality["acquisition_value"],
         }
-        ranking = RankingEvidence(label="Historical Season Evidence per-game value, not a projection" if mode == "ros"
-            else SEASON_BLEND_LABEL)
-        earlier = earlier_by_id.get(identity.nba_player_id, SeasonBucketTotals()) if identity.nba_player_id else SeasonBucketTotals()
-        if quality_fields["ros" if mode == "ros" else "recent"].state != "available":
-            value_score = None
-        else:
-            value_score = value.value
-            if mode != "ros":
-                # Weekly value: every current-season game once (Last 14 Days + earlier this season) beside the fresh
-                # prior season counted as PRIOR_GAMES games (production.py). Eligibility still reads only the samples.
-                prior = prior_by_id.get(identity.nba_player_id)
-                prior_value = production(numeric_stats(prior.base_stats), fields) if prior else None
-                used = prior is not None and prior_value is not None and freshness(prior.imported_at, now, 7) == "available"
-                blend = season_blend(recent_games=recent.games, recent_value=recent.value,
-                    earlier_games=earlier.games, earlier_value=earlier.value,
-                    prior_games=prior.games_played if used else 0, prior_value=prior_value if used else None,
-                    prior_season=prior.season if used else None, season=season,
-                    recent_first=min((row.game_date for row in recent_logs), default=None),
-                    recent_last=max((row.game_date for row in recent_logs), default=None),
-                    earlier_first=earlier.first, earlier_last=earlier.last)
-                value_score = blend.value
-                ranking = RankingEvidence(recent_weight=blend.buckets[0].share if blend.buckets else None,
-                    prior_weight=blend.prior_share if used and blend.value is not None else None,
-                    historical_value=prior_value if used else None, historical_games=prior.games_played if used else 0,
-                    historical_season=prior.season if used else None, buckets=blend.buckets,
-                    label=SEASON_BLEND_LABEL if blend.value is not None
-                    else f"Season production unavailable: {blend.reason}")
-        ranking.value = value_score
+        ranking, value_score = valuation.ranking, valuation.value
         current_row = historical if historical is not None and historical.season == season else None
         prior_row = prior_by_id.get(identity.nba_player_id) if identity.nba_player_id else None
         measured = measured_production(

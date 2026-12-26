@@ -41,7 +41,7 @@ from app.features.waivers.contracts import (
 )
 from app.features.waivers.explanation import permanent_drop_blocked, permanent_drop_note
 from app.features.waivers.production import PRIOR_GAMES, blend_label, blend_math, season_blend, weighted_blend
-from app.features.waivers.sample import SAMPLE_TIER_LABELS, sample_assessment, sufficient_sample
+from app.features.waivers.sample import SAMPLE_TIER_LABELS, sample_assessment, sample_label, sufficient_sample
 from app.services.draft.player_status import recommendation_eligibility, status_is_supported, yahoo_status_label
 
 if TYPE_CHECKING:
@@ -95,12 +95,6 @@ METHOD = (
     "still be confirmed in Yahoo. Players whose availability is unverified appear only as POTENTIAL TARGETS TO CHECK "
     "IN YAHOO. Decision support never creates a supported ADD, STREAM or MUST ADD."
 )
-
-
-def sample_label(games: int) -> SampleLabel:
-    return ("EXCELLENT" if games >= 20 else "GOOD" if games >= 10 else "LIMITED" if games >= 7
-        else "VERY LIMITED" if games >= 4 else "INSUFFICIENT FOR STRONG RECOMMENDATION" if games >= 1
-        else "NO CURRENT-SEASON EVIDENCE")
 
 
 def measured_production(

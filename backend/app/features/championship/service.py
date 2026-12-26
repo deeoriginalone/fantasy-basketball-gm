@@ -1,6 +1,5 @@
 from collections import defaultdict
 from collections.abc import Iterable
-from math import isfinite
 from statistics import median
 from typing import Any, Literal
 
@@ -9,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.numeric import numeric_value as _numeric
 from app.features.championship.contracts import (
     CategoryCoverageStatus,
     CategorySourceImport,
@@ -94,16 +94,6 @@ TEAM_IDENTITY_CALCULATION_VERSION = "team-identity-relative-v1"
 MINIMUM_COMPARABLE_TEAMS = 3
 STRENGTH_THRESHOLD = 75.0
 WEAKNESS_THRESHOLD = 25.0
-
-
-def _numeric(value: Any) -> float | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if isfinite(number) else None
 
 
 def _season_year(season: str) -> int | None:

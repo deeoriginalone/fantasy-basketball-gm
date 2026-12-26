@@ -18,7 +18,7 @@ roster impact stay separate mandatory gates for every supported move. Prior-seas
 current sample: a LIMITED Rest of Season Outlook sample (5-6 games this season) cannot be corroborated.
 """
 
-from app.features.waivers.contracts import Candidate, Mode, SampleAssessment, SampleCheck, SampleTier
+from app.features.waivers.contracts import Candidate, Mode, SampleAssessment, SampleCheck, SampleLabel, SampleTier
 
 SUPPORTED_SAMPLE_GAMES = 7
 LIMITED_SAMPLE_GAMES = 5
@@ -44,6 +44,13 @@ SAMPLE_POLICY = (
     "against earlier 30-day games); 7+ SUPPORTED. Rest of Season Outlook counts this season's "
     "games, so 5-6 cannot be corroborated there. Prior-season history never replaces current games."
 )
+
+
+def sample_label(games: int) -> SampleLabel:
+    """Current-season sample label by game count (moved here from decision_support, which re-exports it)."""
+    return ("EXCELLENT" if games >= 20 else "GOOD" if games >= 10 else "LIMITED" if games >= 7
+        else "VERY LIMITED" if games >= 4 else "INSUFFICIENT FOR STRONG RECOMMENDATION" if games >= 1
+        else "NO CURRENT-SEASON EVIDENCE")
 
 
 def sample_tier(games: int) -> SampleTier:
