@@ -4,7 +4,17 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 LINEUP_MODEL_VERSION = "daily-lineup-exact-assignment-v1"
+LINEUP_PLAN_MODEL_VERSION = "lineup-14-day-conditional-plan-v1"
 VALUATION_MODEL_VERSION = "waiver-season-blend-phase8"
+SCHEDULE_STATUS_VERSION = "nba-schedule-status-code-v1"
+PLAN_WINDOW_DAYS = 14
+CONFIRMED_OPEN_SLOT_DESCRIPTION = (
+    "Open starting slots that stay open even if every unknown-evidence player could play, under current "
+    "persisted Yahoo designations and IL placement; not a guaranteed opportunity."
+)
+UNRESOLVED_OPEN_SLOT_DESCRIPTION = (
+    "Open starting slots that a player with unknown schedule, eligibility or identity evidence could fill."
+)
 
 OptimizationStatus = Literal["EXACT", "QUALIFIED", "INCOMPLETE"]
 ScheduleCoverageState = Literal["PARTIAL", "UNKNOWN", "STALE", "UNAVAILABLE"]
@@ -55,6 +65,7 @@ class SuggestedChange(BaseModel):
 class LineupResponse(BaseModel):
     model_version: str = LINEUP_MODEL_VERSION
     valuation_model_version: str = VALUATION_MODEL_VERSION
+    schedule_status_version: str = SCHEDULE_STATUS_VERSION
     league_key: str
     team_key: str
     fantasy_date: date
@@ -71,10 +82,94 @@ class LineupResponse(BaseModel):
     open_starting_slots: list[OpenStartingSlot] = Field(default_factory=list)
     suggested_changes: list[SuggestedChange] = Field(default_factory=list)
     known_playable_starts: int = 0
+    confirmed_open_slot_count: int = Field(0, description=CONFIRMED_OPEN_SLOT_DESCRIPTION)
+    unresolved_open_slot_count: int = Field(0, description=UNRESOLVED_OPEN_SLOT_DESCRIPTION)
     historical_value_basis: str = "Historical Yahoo-rule fantasy points per game; not a future projection."
     known_value_total: float | None = None
     value_complete: bool = False
     schedule_coverage: ScheduleCoverageState = "UNKNOWN"
+    game_status_uncertainty: list[str] = Field(default_factory=list)
+    source_freshness: dict[str, datetime | None] = Field(default_factory=dict)
+    uncertainty: list[str] = Field(default_factory=list)
+    blockers: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
+class BenchedOpportunity(BaseModel):
+    """A start-eligible player with a known game who could not fit an open starting slot."""
+
+    player_id: str
+    player_name: str
+    eligible_positions: list[str] = Field(default_factory=list)
+    known_scheduled_games: int
+
+
+class LineupPlanDay(BaseModel):
+    fantasy_date: date
+    optimization_status: OptimizationStatus
+    recommended_starters: list[LineupAssignment] = Field(default_factory=list)
+    recommended_bench: list[LineupAssignment] = Field(default_factory=list)
+    open_starting_slots: list[OpenStartingSlot] = Field(default_factory=list)
+    known_playable_starts: int = 0
+    benched_players_with_games: list[BenchedOpportunity] = Field(default_factory=list)
+    known_unstarted_games: int = 0
+    unfilled_starting_opportunities: int = 0
+    confirmed_open_slot_count: int = Field(0, description=CONFIRMED_OPEN_SLOT_DESCRIPTION)
+    unresolved_open_slot_count: int = Field(0, description=UNRESOLVED_OPEN_SLOT_DESCRIPTION)
+    known_scheduled_games: int = Field(
+        0, description="Roster-wide known regular-season games, including IL and excluded players; not starts.",
+    )
+    players_with_unknown_schedule: int = 0
+    historical_value_basis: str = "Historical Yahoo-rule fantasy points per game; not a future projection."
+    known_value_total: float | None = None
+    value_complete: bool = False
+    schedule_coverage: ScheduleCoverageState = "UNKNOWN"
+    game_status_uncertainty: list[str] = Field(default_factory=list)
+    source_freshness: dict[str, datetime | None] = Field(default_factory=dict)
+    uncertainty: list[str] = Field(default_factory=list)
+    blockers: list[str] = Field(default_factory=list)
+
+
+class LineupPlanSummary(BaseModel):
+    """Counts only: daily historical values are never summed into a predicted total."""
+
+    days: int
+    days_by_optimization_status: dict[str, int]
+    days_by_schedule_coverage: dict[str, int]
+    total_known_playable_starts: int
+    total_open_starting_slots: int
+    total_confirmed_open_slots: int = Field(0, description=CONFIRMED_OPEN_SLOT_DESCRIPTION)
+    total_unresolved_open_slots: int = Field(0, description=UNRESOLVED_OPEN_SLOT_DESCRIPTION)
+    total_known_unstarted_games: int
+    days_with_open_starting_slots: list[date] = Field(default_factory=list)
+    days_with_confirmed_open_slots: list[date] = Field(
+        default_factory=list,
+        description=(
+            "Dates with a confirmed open starting slot under current persisted Yahoo designations "
+            "and IL placement."
+        ),
+    )
+    days_with_unknown_game_status: list[date] = Field(default_factory=list)
+
+
+class LineupPlanResponse(BaseModel):
+    model_version: str = LINEUP_PLAN_MODEL_VERSION
+    lineup_model_version: str = LINEUP_MODEL_VERSION
+    valuation_model_version: str = VALUATION_MODEL_VERSION
+    schedule_status_version: str = SCHEDULE_STATUS_VERSION
+    league_key: str
+    team_key: str
+    timezone: str = "America/Los_Angeles"
+    generated_at: datetime
+    window_start: date
+    window_end: date
+    window_days: int = PLAN_WINDOW_DAYS
+    plan_kind: Literal["CONDITIONAL"] = "CONDITIONAL"
+    executable: Literal[False] = False
+    overall_status: OptimizationStatus
+    objective: str
+    days: list[LineupPlanDay] = Field(default_factory=list)
+    summary: LineupPlanSummary
     source_freshness: dict[str, datetime | None] = Field(default_factory=dict)
     uncertainty: list[str] = Field(default_factory=list)
     blockers: list[str] = Field(default_factory=list)

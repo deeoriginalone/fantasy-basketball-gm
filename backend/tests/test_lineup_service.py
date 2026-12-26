@@ -14,6 +14,12 @@ from app.features.lineup.service import (
 from app.services.nba.game_eligibility import counts_for_fantasy_regular_season
 
 
+def _schedule_row(nba_id, game_id, status, imported_at, *, code=1, postponed="N", game_date=None):
+    """A player_schedule row joined to its nba_games source status (code, postponedStatus, text, date)."""
+    day = game_date or datetime.now(PACIFIC).date()
+    return (nba_id, game_id, day, status, imported_at, code, postponed, status, day)
+
+
 def _empty_context():
     return SimpleNamespace(
         league=SimpleNamespace(league_key="478.l.50505", season=2026),
@@ -282,7 +288,7 @@ def test_ambiguous_identity_with_nba_id_is_not_attributed_to_scheduled_game(monk
             if len(self.statements) == 1:
                 return Result([(1, "nba-ambiguous", {"eligible_positions": [{"position": "PG"}]})])
             return Result([
-                ("nba-ambiguous", "0022600001", "Scheduled", datetime.now(timezone.utc))
+                _schedule_row("nba-ambiguous", "0022600001", "7:00 pm ET", datetime.now(timezone.utc))
             ])
 
     session = ReadOnlySession()
@@ -303,20 +309,23 @@ def test_ambiguous_identity_with_nba_id_is_not_attributed_to_scheduled_game(monk
 
 
 @pytest.mark.parametrize(
-    ("game_id", "status", "scheduled", "completed", "counts"),
+    ("game_id", "code", "status", "scheduled", "completed", "counts"),
     [
-        ("0022600001", "Final", 0, 1, True),
-        ("0022600001", "fInAl", 0, 1, True),
-        ("0022600001", "Cancelled", None, 0, True),
-        ("0022600001", "Canceled", None, 0, True),
-        ("0022600001", "Postponed", None, 0, True),
-        ("0022600001", "Not Final", None, 0, True),
-        ("0022600001", "Not Cancelled", None, 0, True),
-        ("0062600001", "Scheduled", None, 0, False),
+        ("0022600001", 3, "Final", 0, 1, True),
+        ("0022600001", 3, "Final/OT", 0, 1, True),
+        ("0022600001", 3, "Final/OT2", 0, 1, True),
+        # Slice 3: unverified casing no longer counts as a completed game.
+        ("0022600001", 3, "fInAl", None, 0, True),
+        ("0022600001", 1, "Cancelled", None, 0, True),
+        ("0022600001", 1, "Canceled", None, 0, True),
+        ("0022600001", 1, "Postponed", None, 0, True),
+        ("0022600001", 3, "Not Final", None, 0, True),
+        ("0022600001", 1, "Not Cancelled", None, 0, True),
+        ("0062600001", 1, "7:00 pm ET", None, 0, False),
     ],
 )
 def test_same_day_completed_and_unplayable_games_are_not_misreported(
-    monkeypatch, game_id, status, scheduled, completed, counts,
+    monkeypatch, game_id, code, status, scheduled, completed, counts,
 ):
     from app.features.lineup import service
 
@@ -358,7 +367,7 @@ def test_same_day_completed_and_unplayable_games_are_not_misreported(
             assert statement.is_select
             if len(self.statements) == 1:
                 return Result([(1, "nba-1", {"eligible_positions": [{"position": "C"}]})])
-            return Result([("nba-1", game_id, status, datetime.now(timezone.utc))])
+            return Result([_schedule_row("nba-1", game_id, status, datetime.now(timezone.utc), code=code)])
 
     session = ReadOnlySession()
     import asyncio
@@ -376,22 +385,26 @@ def test_same_day_completed_and_unplayable_games_are_not_misreported(
 
 
 @pytest.mark.parametrize(
-    ("status", "expected_games"),
+    ("code", "status", "expected_games"),
     [
-        (None, None),
-        ("", None),
-        ("TBD", None),
-        ("Mystery status", None),
-        ("Not Final", None),
-        ("Not Cancelled", None),
-        ("Scheduled", 1),
-        ("sChEdUlEd", 1),
-        ("In Progress", None),
-        ("7:00 pm ET", None),
+        (None, None, None),
+        (1, "", None),
+        (1, "TBD", None),
+        (1, "Mystery status", None),
+        (3, "Not Final", None),
+        (1, "Not Cancelled", None),
+        # Slice 3: the text label alone (never seen in persisted NBA data) is no longer trusted.
+        (None, "Scheduled", None),
+        (1, "Scheduled", None),
+        ("1", "7:00 pm ET", None),
+        (2, "In Progress", None),
+        (None, "7:00 pm ET", None),
+        (1, "7:00 pm ET", 1),
+        (1, "10:30 am ET", 1),
     ],
 )
 def test_schedule_status_allowlist_fails_closed_for_unknown_labels(
-    monkeypatch, status, expected_games,
+    monkeypatch, code, status, expected_games,
 ):
     from app.features.lineup import service
     import asyncio
@@ -432,7 +445,7 @@ def test_schedule_status_allowlist_fails_closed_for_unknown_labels(
             assert statement.is_select
             if len(self.statements) == 1:
                 return Result([(1, "nba-1", {"eligible_positions": [{"position": "PG"}]})])
-            return Result([("nba-1", "0022600001", status, datetime.now(timezone.utc))])
+            return Result([_schedule_row("nba-1", "0022600001", status, datetime.now(timezone.utc), code=code)])
 
     session = ReadOnlySession()
     plan = asyncio.run(get_lineup_analysis(
@@ -502,8 +515,8 @@ def test_today_schedule_imported_before_la_target_date_is_stale_not_playable(mon
             if len(self.statements) == 1:
                 return Result([(1, "nba-1", {"eligible_positions": [{"position": "PG"}]})])
             return Result([
-                ("nba-1", "0022600001", "Scheduled", yesterday_import),
-                ("nba-1", "0022600002", "Final", yesterday_import),
+                _schedule_row("nba-1", "0022600001", "7:00 pm ET", yesterday_import),
+                _schedule_row("nba-1", "0022600002", "Final", yesterday_import, code=3),
             ])
 
     session = ReadOnlySession()
@@ -565,7 +578,7 @@ def test_duplicate_internal_roster_ids_for_nba_player_are_blocked_from_schedule_
             if len(self.statements) == 1:
                 payload = {"eligible_positions": [{"position": "PG"}]}
                 return Result([(1, "nba-1", payload), (2, "nba-1", payload)])
-            return Result([("nba-1", "0022600001", "Scheduled", datetime.now(timezone.utc))])
+            return Result([_schedule_row("nba-1", "0022600001", "7:00 pm ET", datetime.now(timezone.utc))])
 
     session = ReadOnlySession()
     plan = asyncio.run(get_lineup_analysis(

@@ -1,4 +1,9 @@
-# CURRENT STATE — Milestone 1 Slice 2 Daily Lineup Committed; Yahoo Identity Blocked — 2026-12-26
+# CURRENT STATE — Milestone 1 Slice 3 Schedule Status and 14-Day Plan Implemented Locally; Slice 2 Committed; Yahoo Identity Blocked — 2026-12-26
+
+**Milestone 1 Slice 3 — verified NBA schedule-status contract and conditional
+14-day lineup plan: implemented and validated locally; not committed, not
+deployed.** Details are in the Milestone 1 Slice 3 section at the end of this
+file.
 
 **Milestone 1 Slice 2 — conditional daily lineup engine and read-only API:
 committed on `main`, not deployed.** Details are in the Milestone 1 Slice 2
@@ -4228,7 +4233,8 @@ Historical FP/G is not a forecast. The response is `CONDITIONAL`,
 Unknown/stale/partial schedule evidence is not converted to zero. A current-day
 schedule imported before the Los Angeles date is stale; only exact `Scheduled`
 is playable, exact `Final` is retained as completed, postponed/cancelled games
-are excluded, and unknown/in-progress/time labels remain unknown. Unresolved
+are excluded, and unknown/in-progress/time labels remain unknown (superseded
+by the verified Milestone 1 Slice 3 status contract below). Unresolved
 Yahoo-to-NBA identity and duplicate NBA-ID mappings are blocked. Yahoo
 locks/date eligibility and full schedule completeness are unverified; actual
 recorded points are not loaded.
@@ -4253,3 +4259,107 @@ The separate evidence-roadmap Slice 2 Yahoo-authenticated identity
 investigation remains blocked as documented above and in the dated session;
 this implementation does not change or resolve that evidence gate. No later
 lineup slice, deployment, restart, or rebuild is included.
+
+## NBA Schedule Status and 14-Day Lineup Plan — Milestone 1 Slice 3 (2026-12-26)
+
+**Implemented and validated locally; not committed, not deployed.**
+
+- **Source gate (persisted data only).** Read-only aggregate queries ran
+  inside `BEGIN READ ONLY` transactions that were rolled back. They read the
+  persisted `ScheduleLeagueV2` import (nba_api 1.12.0, imported 2026-12-26
+  15:17:30Z, season 2026-27).
+  - `gameStatus` is stored as a JSON number and `postponedStatus` as a JSON
+    string.
+  - Code 1 with `"N"` and a tip-off text such as `7:00 pm ET`: 773 rows.
+  - Code 3 with `"N"` and `Final`, `Final/OT` or `Final/OT2`: 502, 22 and 1
+    rows.
+  - No row has the text `Scheduled`. Code 2 and postponed values other than
+    `"N"` were never observed.
+  - For all 1,230 regular-season games, `gameDateEst`, the stored
+    `game_date` and the Pacific date of `gameDateTimeUTC` agree.
+
+  Evidence: `qa-work/2026-12-26-m1-slice3-schedule-plan/source-gate.md`.
+- **Status contract `nba-schedule-status-code-v1`**
+  (`backend/app/services/nba/game_status.py`), applied in order:
+  - Postponed or cancelled texts stay excluded, as in Slice 2.
+  - Otherwise the code must be a real integer and `postponedStatus` must be
+    exactly `"N"`.
+  - Code 1 with a case-sensitive, whitespace-trimmed `H:MM am|pm ET` text is
+    SCHEDULED.
+  - Code 3 with `Final` or `Final/OTn` is FINAL.
+  - Everything else is UNKNOWN: code 2 (unverified; there is no in-progress
+    state), other codes or texts, and bool, string or float codes.
+  - A player row whose date or status text disagrees with its `nba_games`
+    record is UNKNOWN, and so is a FINAL row dated after the current Pacific
+    date.
+  - UNKNOWN and missing rows are never zero games.
+
+  This replaces the Slice 2 rule that only exact `Scheduled` is playable.
+  Real upcoming games carry tip-off times, so under that rule every one of
+  them was unknown.
+- **Plan endpoint:**
+  `GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup/plan`.
+  - **Access:** configured analysis team only. Another team gets 422 and an
+    unknown league gets 404. GET only, with heavy-read admission before any
+    database session and cancellation when the client disconnects.
+  - **Window and reads:** 14 America/Los_Angeles dates starting today. One
+    `load_context`, one identity SELECT and one batched schedule SELECT.
+  - **Per-date results:** each date runs off the event loop through the same
+    per-date path as the daily endpoint, and its result equals the daily
+    endpoint for that date.
+  - **Versions:** plan model `lineup-14-day-conditional-plan-v1`. The daily
+    `LINEUP_MODEL_VERSION`, Phase 8 valuation version and Waiver Phase 10
+    version are unchanged.
+  - **Summary:** counts only. Historical values are never summed into a total
+    or a projection.
+- **Open starting slots:** each date reports two counts.
+  - `confirmed_open_slot_count`: slots that stay open even if every player
+    with unknown schedule, eligibility or identity evidence could play,
+    computed with a maximum slot matching.
+  - `unresolved_open_slot_count`: slots such a player could fill. These are
+    not confirmed opportunities.
+  - IL, O/OFS/NA and known zero-game players never make a slot unresolved.
+    Confirmed counts therefore assume the current persisted Yahoo
+    designations and IL placement hold on every date. Return dates are not
+    inferred, so a returning player could fill a later confirmed slot.
+- **Daily endpoint:** the assignment objective is unchanged. It now uses the
+  verified contract and gains four additive fields: `schedule_status_version`,
+  `game_status_uncertainty`, `confirmed_open_slot_count` and
+  `unresolved_open_slot_count`.
+
+**Known limitations (verified, not resolved):**
+- A player without a game on a date has no `player_schedule` row, and there
+  is no team-schedule completeness evidence, so a missing row stays unknown.
+  With real data, most dates are expected to be INCOMPLETE. EXACT is
+  practically unreachable because no persisted Yahoo status asserts health.
+- Yahoo lineup locks, matchup weeks and date-specific eligibility are
+  unverified. Today's code-1 rows remain playable after tip-off.
+- The NBA importer rebuilds `player_schedule` from the UTC date. An import
+  after about 16:00–17:00 Pacific therefore omits today's rows, and today then
+  shows unknown, never zero. This is pre-existing and unchanged.
+- The Waiver Center keeps its own, unchanged status handling. Only the lineup
+  feature uses the verified contract.
+- Worst-case compute measured by QA: 5.69 s for 13 active players, 10 slots
+  and 14 dates, during which the request holds the single heavy-read slot.
+- Not implemented: the frontend Command Center, weekly matchup optimization,
+  advanced injury/IL planning and waiver streaming. The evidence-roadmap
+  Yahoo-authenticated identity gate remains BLOCKED.
+
+**Fresh validation** (disposable tmpfs PostgreSQL; both database URLs point to
+the test database):
+- Focused lineup suites: **144 passed**, including the database-backed loader
+  test.
+- Waiver, valuation-parity and NBA import regressions: **391 passed**.
+- Both results are from the final source, after the round-3 review fixes.
+- Red evidence:
+  - the new tests fail against the HEAD source;
+  - the review-fix tests failed before the fixes (8 failed);
+  - a mutant that uses the UTC date is caught.
+- An optimizer differential against HEAD over 500 random cases was identical
+  apart from the additive fields.
+
+Logs are in `qa-work/2026-12-26-m1-slice3-schedule-plan/`. QA and Repository
+Guardian decisions are recorded in the dated session.
+
+No commit, push, deployment, restart, rebuild, migration, provider refresh,
+OAuth or Yahoo transaction occurred.

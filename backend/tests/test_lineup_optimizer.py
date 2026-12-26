@@ -1,3 +1,4 @@
+from dataclasses import replace
 from itertools import permutations
 import random
 
@@ -211,3 +212,71 @@ def test_full_roster_exact_assignment_handles_sixteen_players():
     assigned = [row.player_id for row in result.assignments]
     assert result.known_playable_starts == 10
     assert len(assigned) == len(set(assigned))
+
+
+def test_open_slots_split_into_confirmed_and_unresolved_by_unknown_evidence():
+    result = optimize_lineup(
+        ["PG", "C", "SF"],
+        [
+            player("guard", ("PG",), 10),
+            player("center-unknown", ("C",), 8, games=None),
+        ],
+    )
+    assert result.open_starting_slots == ["C", "SF"]
+    assert (result.confirmed_open_slot_count, result.unresolved_open_slot_count) == (1, 1)
+    assert result.optimization_status == "INCOMPLETE"
+
+
+def test_unresolved_open_slots_account_for_exact_reassignment():
+    # The unknown PG-only player cannot play SF, but could take PG and move the combo player to SF.
+    result = optimize_lineup(
+        ["PG", "SF"],
+        [
+            player("combo", ("PG", "SF"), 10),
+            player("pg-unknown", ("PG",), 5, games=None),
+        ],
+    )
+    assert result.known_playable_starts == 1 and len(result.open_starting_slots) == 1
+    assert (result.confirmed_open_slot_count, result.unresolved_open_slot_count) == (0, 1)
+
+
+def test_il_excluded_known_zero_and_ineligible_players_never_make_open_slots_unresolved():
+    result = optimize_lineup(
+        ["PG", "C"],
+        [
+            player("guard", ("PG",), 10),
+            player("il-center", ("C",), 9, games=None, il=True),
+            player("out-center", ("C",), 9, games=None, status="O"),
+            player("idle-center", ("C",), 9, games=0),
+            player("unknown-wing", ("SF",), 9, games=None),
+        ],
+    )
+    assert result.open_starting_slots == ["C"]
+    assert (result.confirmed_open_slot_count, result.unresolved_open_slot_count) == (1, 0)
+
+
+def test_missing_positions_or_conflicting_identity_could_fill_any_open_slot():
+    missing = optimize_lineup(["PG", "C"], [player("no-positions", (), 9)])
+    assert (missing.confirmed_open_slot_count, missing.unresolved_open_slot_count) == (1, 1)
+    known_zero = optimize_lineup(["PG", "C"], [player("no-positions", (), 9, games=0)])
+    assert (known_zero.confirmed_open_slot_count, known_zero.unresolved_open_slot_count) == (2, 0)
+    conflicted = optimize_lineup(["PG", "C"], [player("same", ("PG",), 5), player("same", ("PG",), 8)])
+    assert (conflicted.confirmed_open_slot_count, conflicted.unresolved_open_slot_count) == (1, 1)
+
+
+def test_confirmed_open_slots_equal_slots_left_open_if_every_unknown_schedule_were_playable():
+    rng = random.Random(2603)
+    slot_pool = ["PG", "SG", "G", "SF", "PF", "F", "C", "UTIL"]
+    position_pool = [("PG",), ("SG",), ("PG", "SG"), ("SF",), ("PF",), ("SF", "PF"), ("C",), ("PF", "C")]
+    for _ in range(150):
+        slots = rng.sample(slot_pool, rng.randint(1, 5))
+        players = [
+            player(f"p{index}", rng.choice(position_pool), rng.randint(1, 20), games=rng.choice([None, 0, 1]))
+            for index in range(rng.randint(0, 6))
+        ]
+        result = optimize_lineup(slots, players)
+        resolved = optimize_lineup(slots, [
+            replace(row, playable_games=1) if row.playable_games is None else row for row in players
+        ])
+        assert result.confirmed_open_slot_count == len(slots) - resolved.known_playable_starts
+        assert result.confirmed_open_slot_count + result.unresolved_open_slot_count == len(result.open_starting_slots)

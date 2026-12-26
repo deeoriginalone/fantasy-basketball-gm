@@ -1216,3 +1216,40 @@ injury/IL contingency planning are not implemented.
 Implementation, source paths, negative cases, and final focused validation are
 recorded in [the dated session](sessions/2026-12-26.md). This is separate from
 the still blocked evidence-roadmap Slice 2 Yahoo-authenticated identity gate.
+
+## Schedule Status Contract and 14-Day Plan — Milestone 1 Slice 3 (2026-12-26)
+
+Durable decisions (implemented locally; not committed or deployed):
+- **NBA game status** is classified only from representations observed in
+  the persisted `ScheduleLeagueV2` payload. The contract is
+  `nba-schedule-status-code-v1` in `backend/app/services/nba/game_status.py`:
+  - code 1 + postponed `"N"` + an `H:MM am|pm ET` tip-off time → scheduled;
+  - code 3 + `"N"` + `Final` or `Final/OTn` → final;
+  - postponed or cancelled text → excluded;
+  - everything else → unknown, including code 2, which was never observed.
+    There is no in-progress state.
+  - A player row that disagrees with its game record is unknown, and so is a
+    Final row dated after the current Pacific date.
+  - Unknown or missing evidence never becomes zero games.
+- **The 14-day plan**
+  (`GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup/plan`, model
+  `lineup-14-day-conditional-plan-v1`) reuses the daily per-date path.
+  - Per-day results must equal the daily endpoint.
+  - It reads with one context load and two SELECTs.
+  - The summary contains counts only.
+- **Open slots** are reported as confirmed or unresolved.
+  - The split uses a maximum matching over every unknown-evidence player
+    except IL, O/OFS/NA, known zero-game and position-ineligible players.
+  - Confirmed counts assume the current persisted Yahoo designations and IL
+    placement hold on every date, and return dates are not inferred.
+  - Downstream streaming or UI features may treat only confirmed open slots
+    as candidate opportunities. They must account for IL returns and
+    designation changes before acting.
+- **Unchanged:** Waiver Center status handling, scoring, weights and gates,
+  and the daily `LINEUP_MODEL_VERSION`.
+- **Remaining evidence gaps:**
+  - team-schedule completeness and zero-game verification;
+  - Yahoo lineup locks and matchup weeks;
+  - Yahoo-authenticated ownership, which is BLOCKED.
+
+See the [dated session](sessions/2026-12-26.md).

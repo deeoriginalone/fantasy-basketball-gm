@@ -564,3 +564,47 @@ verified status contract is added. No later lineup slice is included or
 authorized by this record; obtain separate owner approval
 before broadening scope. Do not deploy, refresh providers, or execute a
 transaction as part of this next step.
+
+## Schedule Status and 14-Day Plan — Milestone 1 Slice 3 (2026-12-26)
+
+Milestone 1 Slice 3 is implemented and validated locally. It is **not
+committed and not deployed**. Details are in the
+[dated session](../sessions/2026-12-26.md).
+
+- **Status-label risk resolved.** The persisted NBA status labels have now
+  been checked: upcoming games carry tip-off times, not `Scheduled`. The
+  verified contract `nba-schedule-status-code-v1` makes them playable. This
+  closes the open status-label risk from the Slice 2 closeout.
+- **Next owner decision:** approve or decline a scoped commit and a normal
+  push of the Slice 3 files.
+  - Stage only the named backend source and test files plus these
+    documentation updates.
+  - Exclude `qa-work/`, the prompt files and the compose backup.
+- **Recommended next slice: team-schedule completeness and zero-game
+  verification.** A player date without a row is currently unknown, so most
+  real dates are INCOMPLETE. The slice would establish complete team schedules
+  (1,230 regular-season games) and current NBA team assignment before any
+  missing row is treated as a verified zero.
+- **Before any UI or streaming feature uses `confirmed_open_slot_count`**
+  (QA-S3-10): handle IL returns and designation changes. The count assumes
+  the current persisted Yahoo designations hold on every date.
+- **Follow-ups:**
+  - the importer's UTC-date `as_of`, which omits today's rows after about
+    16:00–17:00 Pacific;
+  - the lineup's compute cost while it holds the heavy-read slot;
+  - the dead duplicate `UNAVAILABLE` branch from Slice 2.
+- **Optional nits:**
+  - the `validate_analysis_date` message hard-codes "13 days";
+  - a missing roster candidate is skipped rather than treated as an
+    any-slot filler (unreachable today);
+  - there is no direct uncertainty tie-break test (QA-S3-02);
+  - `test_lineup_service` fixtures read the real clock;
+  - a conflicted duplicate identity whose records are both on IL is still
+    treated as able to fill any slot (direct optimizer calls only).
+- **Not implemented:** the frontend Command Center, weekly matchup
+  optimization, advanced injury/IL planning and waiver streaming. The Yahoo
+  lock, matchup-week and authenticated-ownership gates remain unverified or
+  BLOCKED.
+
+Do not deploy, refresh providers, start OAuth or execute a transaction as part
+of these steps.

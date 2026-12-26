@@ -1697,3 +1697,40 @@ injury/IL contingency planning are not implemented. See the [dated
 implementation and validation record](docs/sessions/2026-12-26.md); Milestone 1
 Slice 2 does not unblock the separate evidence-roadmap Slice 2
 Yahoo-authenticated identity gate.
+
+## NBA Schedule Status and 14-Day Lineup Plan — Milestone 1 Slice 3 (2026-12-26)
+
+The lineup feature now uses a schedule-status contract verified against the
+persisted NBA source data: `nba-schedule-status-code-v1`.
+
+- **Upcoming games:** source code 1, postponed status `"N"` and a tip-off time
+  such as `7:00 pm ET`.
+- **Completed games:** code 3 with `Final` or `Final/OTn`.
+- **Anything else** is unknown. Unknown or missing schedule evidence is never
+  treated as zero games.
+
+A read-only
+`GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup/plan` endpoint
+returns a conditional, non-executable plan for the configured analysis team.
+It covers 14 America/Los_Angeles dates, and each day matches the daily
+endpoint for that date.
+
+- **Open starting slots** are reported as either confirmed open or
+  unresolved. An unresolved slot could still be filled by a player whose
+  schedule, eligibility or identity evidence is unknown.
+- **Confirmed means "under current designations".** A confirmed count
+  assumes each player's current persisted Yahoo designation (O/OFS/NA) and
+  IL placement hold on that date. Return dates are not inferred, so a
+  returning player could fill a later confirmed slot.
+- **The summary contains counts only.** Historical FP/G is never summed into
+  a projection.
+- **No side effects:** no provider calls, database writes or transactions.
+
+**Limitations:**
+- Missing player-date rows stay unknown, so most real dates are expected to
+  be INCOMPLETE until schedule completeness is verified.
+- Yahoo lineup locks and matchup weeks remain unverified.
+- No frontend has been added.
+
+See the [dated session](docs/sessions/2026-12-26.md). This slice is not
+committed or deployed.

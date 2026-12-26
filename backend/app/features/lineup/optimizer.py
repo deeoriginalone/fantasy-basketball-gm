@@ -68,6 +68,12 @@ class OptimizationResult:
     known_value_total: float | None = None
     value_complete: bool = False
     optimization_status: str = "INCOMPLETE"
+    # Start-eligible players with known games left unassigned because no open eligible slot remained.
+    unassigned_playable_ids: list[str] = field(default_factory=list)
+    # Open slots that would stay open even if every player with unknown schedule, eligibility or
+    # identity evidence could play; the remaining open slots are unresolved, not confirmed openings.
+    confirmed_open_slot_count: int = 0
+    unresolved_open_slot_count: int = 0
     objective: str = (
         "Maximize known supported playable starting slots; then maximize known historical-FP/G "
         "opportunity; then minimize uncertain assignments; then deterministic player/slot order."
@@ -81,6 +87,23 @@ def _usable_value(value: float | None) -> float | None:
     return float(value)
 
 
+def _maximum_slot_matching(slot_count: int, candidates: list[tuple[bool, ...]]) -> int:
+    """Largest number of distinct slots that distinct candidates can fill (augmenting paths)."""
+    slot_owner: list[int | None] = [None] * slot_count
+
+    def augment(candidate: int, visited: set[int]) -> bool:
+        for slot in range(slot_count):
+            if candidates[candidate][slot] and slot not in visited:
+                visited.add(slot)
+                owner = slot_owner[slot]
+                if owner is None or augment(owner, visited):
+                    slot_owner[slot] = candidate
+                    return True
+        return False
+
+    return sum(augment(index, set()) for index in range(len(candidates)))
+
+
 def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> OptimizationResult:
     """Solve the roster-wide assignment exactly with deterministic lexicographic objectives."""
     normalized_slots = [str(slot).strip().upper() for slot in slots]
@@ -91,6 +114,9 @@ def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> Optimizati
     status_evidence_uncertain = False
     canonical_players: dict[str, LineupPlayer] = {}
     conflicted_player_ids: set[str] = set()
+    # Players whose unknown evidence could still let them fill a slot; used only to bound open slots.
+    unknown_candidates: list[tuple[bool, ...]] = []
+    any_slot = tuple(True for _ in normalized_slots)
     for player in sorted(players, key=lambda row: (
         row.player_id, row.player_name, row.positions, str(row.playable_games),
         str(row.historical_value), row.status_state, str(row.yahoo_status),
@@ -158,6 +184,7 @@ def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> Optimizati
 
     for player in sorted(canonical_players.values(), key=lambda row: (row.player_id, row.player_name)):
         if player.player_id in conflicted_player_ids:
+            unknown_candidates.append(any_slot)
             continue
         if player.injury_slot or (player.yahoo_status or "").strip().upper() in INJURY_SLOTS:
             continue
@@ -166,14 +193,16 @@ def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> Optimizati
         if not player.positions:
             uncertainty.append(f"{player.player_name}: Yahoo position eligibility is missing.")
             hard_incomplete = True
+            if player.playable_games != 0:
+                unknown_candidates.append(any_slot)
             continue
-        matching_slots = [
-            slot for slot in normalized_slots
-            if slot_accepts(slot, _PositionCandidate(",".join(player.positions)))
-        ]
-        if not matching_slots:
+        player_accepts = tuple(
+            slot_accepts(slot, _PositionCandidate(",".join(player.positions))) for slot in normalized_slots
+        )
+        if not any(player_accepts):
             continue
         if player.playable_games is None or player.playable_games < 0:
+            unknown_candidates.append(player_accepts)
             if _usable_value(player.historical_value) is None:
                 value_evidence_complete = False
                 uncertainty.append(f"{player.player_name}: historical FP/G is unavailable; its value could change the assignment.")
@@ -288,6 +317,11 @@ def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> Optimizati
         ))
 
     open_slots = [slot for slot, index in zip(normalized_slots, best_vector) if index is None]
+    possible_starts = _maximum_slot_matching(
+        len(normalized_slots),
+        [tuple(row[index] for row in accepts) for index in range(len(eligible))] + unknown_candidates,
+    )
+    confirmed_open = len(normalized_slots) - max(possible_starts, len(assigned))
     relevant_values_complete = value_evidence_complete
     known_total = (
         sum(float(_usable_value(player.historical_value)) * (player.playable_games or 0)
@@ -311,6 +345,11 @@ def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> Optimizati
         known_value_total=known_total,
         value_complete=relevant_values_complete,
         optimization_status=optimization_status,
+        unassigned_playable_ids=sorted(
+            player.player_id for player in eligible if player.player_id not in selected_ids
+        ),
+        confirmed_open_slot_count=confirmed_open,
+        unresolved_open_slot_count=len(open_slots) - confirmed_open,
         uncertainty=sorted(set(uncertainty)),
     )
 
