@@ -14,6 +14,7 @@ from app.features.championship.router import router as championship_router
 from app.features.waivers.router import router as waivers_router
 from app.features.leagues.router import router as league_router
 from app.features.leagues.router import single_league_router
+from app.features.lineup.router import router as lineup_router
 from app.features.nba.router import router as nba_router
 from app.features.players.router import router as players_router
 from app.features.yahoo.router import router as yahoo_router
@@ -43,6 +44,7 @@ app.include_router(championship_router)
 app.include_router(waivers_router)
 app.include_router(league_router)
 app.include_router(single_league_router)
+app.include_router(lineup_router)
 app.include_router(players_router)
 app.include_router(nba_router)
 

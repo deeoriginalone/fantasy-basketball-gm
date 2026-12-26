@@ -418,9 +418,11 @@ whether the existing NBA source can close these gaps.
 
 ### SLICE 2 — YAHOO AUTHENTICATED IDENTITY
 
-4. Verify authenticated Yahoo manager/team identity using explicit source
-   ownership evidence. Configured Box Score Bully, a team name, roster contents
-   or draft selections are not ownership proof.
+4. **[BLOCKED — 2026-12-26](../sessions/2026-12-26.md).** Establish authoritative
+   Yahoo flag semantics, including omission and co-management, and confirm
+   account binding. Obtain separate explicit owner approval before live
+   documentation access, a provider GET, OAuth or credential refresh.
+   Do not auto-refresh expired access.
 
 ### SLICE 3 — YAHOO SCOREBOARD / PERIOD
 
@@ -544,3 +546,21 @@ contract has passed, and they do not authorize a provider call.
 All source work requires separate authorization. Do not refresh Yahoo or NBA,
 start OAuth, call Fantrax, write database rows, migrate or execute Yahoo
 transactions as a side effect of documentation or evidence review.
+
+## Conditional Daily Lineup — Milestone 1 Slice 2 closeout (2026-12-26)
+
+The separate backend-only conditional daily-lineup Milestone 1 Slice 2 is
+validated and committed on `main`; it is not deployed. Its route,
+limits, known schedule/eligibility gaps, negative cases, focused test results,
+and reviewer conditions are recorded in the
+[dated session](../sessions/2026-12-26.md). This closeout does not modify or
+unblock evidence-roadmap Slice 2 (Yahoo-authenticated identity) above.
+The frontend Command Center, weekly matchup optimization, and advanced
+injury/IL contingency planning are not implemented. NBA schedule
+`game_status` is stored from the provider's `gameStatusText`; the persisted
+labels for upcoming games have not been checked. If they are tip-off times
+rather than `Scheduled`, the lineup fails closed as `INCOMPLETE` until a
+verified status contract is added. No later lineup slice is included or
+authorized by this record; obtain separate owner approval
+before broadening scope. Do not deploy, refresh providers, or execute a
+transaction as part of this next step.

@@ -1,4 +1,16 @@
-# CURRENT STATE — Phase 10 Exact-Pair Delta Installed and Verified — 2026-11-29
+# CURRENT STATE — Milestone 1 Slice 2 Daily Lineup Committed; Yahoo Identity Blocked — 2026-12-26
+
+**Milestone 1 Slice 2 — conditional daily lineup engine and read-only API:
+committed on `main`, not deployed.** Details are in the Milestone 1 Slice 2
+section at the end of this file. The frontend Command Center, weekly matchup optimization, and advanced
+injury/IL contingency planning are not implemented.
+
+**Evidence-roadmap Slice 2 — Yahoo-authenticated identity: BLOCKED at the
+[evidence gate](../sessions/2026-12-26.md).** Yahoo flag
+semantics and the snapshot’s link to the current account remain unverified.
+Configured analysis is unchanged. No resolver or UI change.
+
+## Phase 10 Exact-Pair Delta Installed and Verified — 2026-11-29
 
 **STATUS: INSTALLED AND VERIFIED.** Model `waiver-exact-pair-delta-phase10`
 (commit `190e4d5`, pushed). A non-injury roster player without a weekly
@@ -4193,3 +4205,51 @@ implementation and validation scope.
 - Authorization is **not restored**. Identity, scoreboard, and transaction
   semantic gates remain closed. Category + Team Identity preserved; no commit
   or push.
+
+## Conditional Daily Lineup — Milestone 1 Slice 2 (2026-12-26)
+
+**Implemented and committed on `main`; not deployed.** This distinct
+Milestone 1 Slice 2 adds backend-only
+`GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup?date=YYYY-MM-DD`.
+It accepts Los Angeles today through today + 13, inclusive, and is restricted
+to the configured analysis team; it does not establish Yahoo-authenticated
+ownership. The route and service are read-only and use persisted roster,
+settings, status, historical stats, and schedule data. There is no provider
+call, database write, Yahoo transaction, frontend, or saved lineup.
+
+The exact bitmask assignment maximizes supported scheduled starts, then
+historical FP/G × scheduled opportunity, then minimizes uncertainty with
+stable deterministic tie order. It reuses Waiver `load_context`, the existing
+Phase 8 valuation contract, Yahoo slot eligibility/status, and the 002
+regular-season eligibility rule; Waiver Phase 10 `MODEL_VERSION` is unchanged.
+Historical FP/G is not a forecast. The response is `CONDITIONAL`,
+`executable: false`, and does not claim `current_lineup`.
+
+Unknown/stale/partial schedule evidence is not converted to zero. A current-day
+schedule imported before the Los Angeles date is stale; only exact `Scheduled`
+is playable, exact `Final` is retained as completed, postponed/cancelled games
+are excluded, and unknown/in-progress/time labels remain unknown. Unresolved
+Yahoo-to-NBA identity and duplicate NBA-ID mappings are blocked. Yahoo
+locks/date eligibility and full schedule completeness are unverified; actual
+recorded points are not loaded.
+
+Final focused validation ran **53 tests passed** (18 optimizer, 31 service,
+4 API) using a fresh internal tmpfs PostgreSQL test database, with both
+database URLs set to that database. The final log is
+`qa-work/2026-12-26-m1-slice2-lineup/review-fixes/qa-independent-final.log`;
+cleanup was verified. One Starlette/httpx deprecation warning was reported.
+The independent Basketball QA final review passed. Repository Guardian's
+final closeout review accepted that log and returned PASS WITH CONDITIONS
+(record this decision; stage only the named Slice 2 paths); both conditions
+were resolved before the commit and Guardian final clearance was PASS. Earlier, before the final lineup-only fixes, 18 valuation-parity,
+367 waiver/refresh/reconciliation, and 1 fantasy-game-eligibility tests passed;
+those existing suites were not rerun because their code was unchanged.
+No frontend test was run because there is no UI. `git diff --cached --check`
+passes for the committed files.
+The frontend Command Center, weekly matchup optimization, and advanced
+injury/IL contingency planning are not implemented.
+
+The separate evidence-roadmap Slice 2 Yahoo-authenticated identity
+investigation remains blocked as documented above and in the dated session;
+this implementation does not change or resolve that evidence gate. No later
+lineup slice, deployment, restart, or rebuild is included.

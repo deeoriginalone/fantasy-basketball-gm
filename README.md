@@ -294,6 +294,8 @@ Open `/waivers` from the existing navigation: it loads directly for
 league/team selectors. The subheader uses the persisted team name when available.
 **Box Score Bully is the configured manager analysis team for the personal
 application; this configuration is not Yahoo-authenticated ownership evidence.**
+[Evidence-roadmap Slice 2 (Yahoo-authenticated identity) remains
+blocked](docs/sessions/2026-12-26.md): saved login flags do not establish which team belongs to the current Yahoo account.
 
 API environment `WAIVER_MANAGER_TEAM_KEY` is the single analysis-target setting,
 default `478.l.50505.t.9`. Compose passes it to the API. The league
@@ -1671,3 +1673,27 @@ by v2 session reads or calculations.
 See [current state](docs/status/current-state.md),
 [project memory](docs/project-memory.md), and
 [draft persistence ADR](docs/adr/0005-draft-state-persistence.md).
+
+## Conditional Daily Lineup — Milestone 1 Slice 2 (2026-12-26)
+
+The backend exposes a read-only
+`GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup?date=YYYY-MM-DD`
+for the configured analysis team only. The date must be America/Los_Angeles today
+through 13 days ahead, inclusive. This configuration is not authenticated
+Yahoo ownership evidence. The conditional plan reuses persisted roster,
+starting-slot, player-status, historical scoring, and NBA schedule evidence;
+it does not call Yahoo or NBA, write database rows, execute transactions, or
+save a Yahoo lineup.
+
+The deterministic exact assignment prioritizes the maximum supported
+scheduled-start count, then historical value weighted by scheduled opportunity,
+then lower uncertainty and stable tie order. Value is historical
+Yahoo-rule FP/G, not a projection. The response is `CONDITIONAL` and
+`executable: false`; it makes no claim about Yahoo's current lineup. Missing or
+stale schedule evidence remains unknown/partial; Yahoo lineup locks,
+date-specific eligibility, and full schedule completeness are unverified.
+Actual recorded points are not loaded. The frontend Command Center, weekly matchup optimization, and advanced
+injury/IL contingency planning are not implemented. See the [dated
+implementation and validation record](docs/sessions/2026-12-26.md); Milestone 1
+Slice 2 does not unblock the separate evidence-roadmap Slice 2
+Yahoo-authenticated identity gate.

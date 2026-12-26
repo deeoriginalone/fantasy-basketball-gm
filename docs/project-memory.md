@@ -113,6 +113,9 @@
   refresh OAuth, mutate production or broaden scope as a side effect. Use only
   the existing authorized client and safe credential lifecycle; do not expose
   credentials or private payloads.
+- [Evidence-roadmap Slice 2 gate (2026-12-26)](sessions/2026-12-26.md): the saved
+  `teams` flags agree on one team, but omission is not verified false.
+  Neither normalized flags nor a shared import token prove current ownership.
 - Inspect existing league `teams` evidence first for explicit authenticated
   ownership, then candidate league `scoreboard`, then candidate league
   `transactions`. Path names and HTTP success do not establish semantics.
@@ -1191,3 +1194,25 @@
 
 See [current state](status/current-state.md) for recorded validation evidence
 and [next actions](status/next-actions.md) for the remaining roadmap.
+
+## Conditional Daily Lineup — Milestone 1 Slice 2 (2026-12-26)
+
+The backend-only `GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup`
+accepts a required `date` from Los Angeles today through 13 days ahead and
+analyzes only the configured team. It reuses Waiver `load_context` and the
+Phase 8 historical valuation contract; the Waiver Phase 10
+`MODEL_VERSION` is unchanged. Exact bitmask assignment maximizes supported
+scheduled starts, then historical FP/G weighted by scheduled opportunity, then
+minimizes uncertainty with deterministic tie order. No future projection is
+created. The response is conditional and non-executable, not a saved/current
+Yahoo lineup or proof of account ownership.
+
+The read uses persisted roster/settings/status/stats/schedule data only. It
+does not call providers, write database rows, execute transactions, or add a
+frontend. Schedule absence or stale/partial evidence is not treated as zero;
+Yahoo locks/date eligibility and full schedule completeness are unverified.
+Actual recorded points are not loaded. The frontend Command Center, weekly matchup optimization, and advanced
+injury/IL contingency planning are not implemented.
+Implementation, source paths, negative cases, and final focused validation are
+recorded in [the dated session](sessions/2026-12-26.md). This is separate from
+the still blocked evidence-roadmap Slice 2 Yahoo-authenticated identity gate.
