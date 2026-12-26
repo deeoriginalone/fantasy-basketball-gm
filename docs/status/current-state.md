@@ -1,9 +1,30 @@
-# CURRENT STATE — Milestone 1 Slice 3 Schedule Status and 14-Day Plan Implemented Locally; Slice 2 Committed; Yahoo Identity Blocked — 2026-12-26
+# CURRENT STATE — Milestone 1 Slice 3 Schedule Status and 14-Day Plan Committed and Pushed (Not Deployed); Yahoo Identity Blocked — 2026-12-26
 
-**Milestone 1 Slice 3 — verified NBA schedule-status contract and conditional
-14-day lineup plan: implemented and validated locally; not committed, not
-deployed.** Details are in the Milestone 1 Slice 3 section at the end of this
-file.
+**Current milestone status**
+
+| Field | Value |
+|---|---|
+| Milestone | GM Daily Lineup Optimization Command Center (Milestone 1) |
+| Slice | 3: NBA schedule status and 14-day lineup planning |
+| Status | IMPLEMENTED / VALIDATED / COMMITTED / PUSHED |
+| Commit | `7c967d2` on `main`; local and remote `main` verified equal after the push |
+| Deployment | PENDING AUTHORIZATION; the push did not rebuild, restart or otherwise update the running application |
+
+Implemented capabilities (backend only):
+- verified NBA game-status interpretation (`nba-schedule-status-code-v1`);
+- read-only handling of persisted schedule status, where unknown or missing
+  evidence is never zero;
+- 14-day planning over America/Los_Angeles calendar dates through
+  `GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup/plan`;
+- reuse of the Slice 2 exact lineup optimizer for every date;
+- per-date starter and bench assignments;
+- open starting slots, split into confirmed and unresolved;
+- known unused game opportunities (benched players with known games);
+- schedule uncertainty, source freshness and blockers on every date;
+- conditional, non-executable plans. Nothing is saved to or accepted by
+  Yahoo, and no frontend Command Center exists.
+
+Details are in the Milestone 1 Slice 3 section at the end of this file.
 
 **Milestone 1 Slice 2 — conditional daily lineup engine and read-only API:
 committed on `main`, not deployed.** Details are in the Milestone 1 Slice 2
@@ -4262,7 +4283,8 @@ lineup slice, deployment, restart, or rebuild is included.
 
 ## NBA Schedule Status and 14-Day Lineup Plan — Milestone 1 Slice 3 (2026-12-26)
 
-**Implemented and validated locally; not committed, not deployed.**
+**Implemented, validated, committed as `7c967d2` and pushed to `origin/main`;
+not deployed (deployment pending authorization).**
 
 - **Source gate (persisted data only).** Read-only aggregate queries ran
   inside `BEGIN READ ONLY` transactions that were rolled back. They read the
@@ -4339,14 +4361,17 @@ lineup slice, deployment, restart, or rebuild is included.
   shows unknown, never zero. This is pre-existing and unchanged.
 - The Waiver Center keeps its own, unchanged status handling. Only the lineup
   feature uses the verified contract.
-- Worst-case compute measured by QA: 5.69 s for 13 active players, 10 slots
-  and 14 dates, during which the request holds the single heavy-read slot.
+- Worst-case compute measured by QA: 5.35–5.85 s across review rounds for
+  13 active players, 10 slots and 14 dates, during which the request holds
+  the single heavy-read slot.
+- Values are historical Yahoo-rule FP/G, not a future-points projection.
 - Not implemented: the frontend Command Center, weekly matchup optimization,
   advanced injury/IL planning and waiver streaming. The evidence-roadmap
   Yahoo-authenticated identity gate remains BLOCKED.
 
-**Fresh validation** (disposable tmpfs PostgreSQL; both database URLs point to
-the test database):
+**Validation recorded before the commit** (disposable tmpfs PostgreSQL; both
+database URLs point to the test database; not rerun at the documentation
+closeout):
 - Focused lineup suites: **144 passed**, including the database-backed loader
   test.
 - Waiver, valuation-parity and NBA import regressions: **391 passed**.
@@ -4357,9 +4382,15 @@ the test database):
   - a mutant that uses the UTC date is caught.
 - An optimizer differential against HEAD over 500 random cases was identical
   apart from the additive fields.
+- QA's full backend run, before the final small fixes: 641 passed and 4
+  failed. The 4 failures are in `test_observer_connection.py` because the
+  test container lacked the `scripts/` mount. They are unrelated to Slice 3,
+  but the full backend suite was not clean in that environment.
 
 Logs are in `qa-work/2026-12-26-m1-slice3-schedule-plan/`. QA and Repository
 Guardian decisions are recorded in the dated session.
 
-No commit, push, deployment, restart, rebuild, migration, provider refresh,
-OAuth or Yahoo transaction occurred.
+Slice 3 was committed as `7c967d2` and pushed to `origin/main` under separate
+owner authorization; local and remote `main` were verified equal. No
+deployment, restart, rebuild, migration, provider refresh, OAuth or Yahoo
+transaction occurred.

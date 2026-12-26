@@ -567,24 +567,29 @@ transaction as part of this next step.
 
 ## Schedule Status and 14-Day Plan — Milestone 1 Slice 3 (2026-12-26)
 
-Milestone 1 Slice 3 is implemented and validated locally. It is **not
-committed and not deployed**. Details are in the
-[dated session](../sessions/2026-12-26.md).
+- **DONE:** Slice 3 implementation, validation, independent Basketball QA
+  and Repository Guardian review.
+- **DONE:** Slice 3 commit `7c967d2` and normal push to `origin/main`; local
+  and remote `main` were verified equal. The implementation is **not
+  deployed**.
+
+Details are in the [dated session](../sessions/2026-12-26.md).
 
 - **Status-label risk resolved.** The persisted NBA status labels have now
   been checked: upcoming games carry tip-off times, not `Scheduled`. The
   verified contract `nba-schedule-status-code-v1` makes them playable. This
   closes the open status-label risk from the Slice 2 closeout.
-- **Next owner decision:** approve or decline a scoped commit and a normal
-  push of the Slice 3 files.
-  - Stage only the named backend source and test files plus these
-    documentation updates.
-  - Exclude `qa-work/`, the prompt files and the compose backup.
-- **Recommended next slice: team-schedule completeness and zero-game
-  verification.** A player date without a row is currently unknown, so most
-  real dates are INCOMPLETE. The slice would establish complete team schedules
-  (1,230 regular-season games) and current NBA team assignment before any
-  missing row is treated as a verified zero.
+- **Next actions (separate; neither is authorized yet):**
+  - **A. Slice 3 deployment and production read-only acceptance.** Deploy
+    the committed `main`, then verify the daily and plan endpoints read-only
+    against persisted production data. This needs separate explicit
+    deployment authorization.
+  - **B. Slice 4: team-schedule completeness and zero-game verification
+    (recommended next slice).** A player date without a row is currently
+    unknown, so most real dates are INCOMPLETE. The slice would establish
+    complete team schedules (1,230 regular-season games) and current NBA team
+    assignment before any missing row is treated as a verified zero. This
+    needs separate owner approval.
 - **Before any UI or streaming feature uses `confirmed_open_slot_count`**
   (QA-S3-10): handle IL returns and designation changes. The count assumes
   the current persisted Yahoo designations hold on every date.

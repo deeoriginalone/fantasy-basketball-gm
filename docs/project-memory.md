@@ -1219,7 +1219,8 @@ the still blocked evidence-roadmap Slice 2 Yahoo-authenticated identity gate.
 
 ## Schedule Status Contract and 14-Day Plan — Milestone 1 Slice 3 (2026-12-26)
 
-Durable decisions (implemented locally; not committed or deployed):
+Durable decisions (deployment status is tracked in
+[current state](status/current-state.md)):
 - **NBA game status** is classified only from representations observed in
   the persisted `ScheduleLeagueV2` payload. The contract is
   `nba-schedule-status-code-v1` in `backend/app/services/nba/game_status.py`:
@@ -1233,10 +1234,21 @@ Durable decisions (implemented locally; not committed or deployed):
   - Unknown or missing evidence never becomes zero games.
 - **The 14-day plan**
   (`GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup/plan`, model
-  `lineup-14-day-conditional-plan-v1`) reuses the daily per-date path.
+  `lineup-14-day-conditional-plan-v1`) reuses the daily per-date path and its
+  optimization rules.
+  - The window is exactly 14 consecutive America/Los_Angeles calendar dates,
+    starting with the current Pacific date.
   - Per-day results must equal the daily endpoint.
-  - It reads with one context load and two SELECTs.
-  - The summary contains counts only.
+  - It reads persisted evidence only, with one context load and two SELECTs,
+    and makes no Yahoo or NBA provider call. It is GET-only, is admitted as a
+    heavy read before any database session opens, and cancels when the
+    client disconnects.
+  - Results are conditional and non-executable; nothing is saved to Yahoo.
+  - The summary contains counts only. Historical FP/G is not a future-points
+    projection and is never summed into one.
+- **Missing evidence is not zero.** A missing `player_schedule` row does not
+  prove that a player has no game. Treating a date as a confirmed zero-game
+  day requires separately verified team-schedule completeness evidence.
 - **Open slots** are reported as confirmed or unresolved.
   - The split uses a maximum matching over every unknown-evidence player
     except IL, O/OFS/NA, known zero-game and position-ineligible players.
@@ -1247,9 +1259,9 @@ Durable decisions (implemented locally; not committed or deployed):
     designation changes before acting.
 - **Unchanged:** Waiver Center status handling, scoring, weights and gates,
   and the daily `LINEUP_MODEL_VERSION`.
-- **Remaining evidence gaps:**
+- **Not established by the planner (remaining evidence gaps):**
   - team-schedule completeness and zero-game verification;
-  - Yahoo lineup locks and matchup weeks;
+  - Yahoo matchup periods (weeks) and lineup-lock semantics;
   - Yahoo-authenticated ownership, which is BLOCKED.
 
 See the [dated session](sessions/2026-12-26.md).

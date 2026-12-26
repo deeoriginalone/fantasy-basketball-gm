@@ -1730,7 +1730,12 @@ endpoint for that date.
 - Missing player-date rows stay unknown, so most real dates are expected to
   be INCOMPLETE until schedule completeness is verified.
 - Yahoo lineup locks and matchup weeks remain unverified.
-- No frontend has been added.
+- Values are historical Yahoo-rule FP/G, not a future-points projection.
+- No frontend has been added; the Command Center is not implemented.
 
-See the [dated session](docs/sessions/2026-12-26.md). This slice is not
-committed or deployed.
+**Status:** implemented and validated, then committed as `7c967d2` and pushed
+to `origin/main`. The planner is backend-only and **not deployed**. The push
+did not rebuild, restart or otherwise update the running application;
+deployment needs separate authorization. See the
+[dated session](docs/sessions/2026-12-26.md) and
+[current state](docs/status/current-state.md).
