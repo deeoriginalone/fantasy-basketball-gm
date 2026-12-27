@@ -367,6 +367,8 @@ def test_same_day_completed_and_unplayable_games_are_not_misreported(
             assert statement.is_select
             if len(self.statements) == 1:
                 return Result([(1, "nba-1", {"eligible_positions": [{"position": "C"}]})])
+            if "player_schedule" not in str(statement.compile()):
+                return Result([])  # Slice 4 manifest/assignment reads: no evidence
             return Result([_schedule_row("nba-1", game_id, status, datetime.now(timezone.utc), code=code)])
 
     session = ReadOnlySession()
@@ -445,6 +447,8 @@ def test_schedule_status_allowlist_fails_closed_for_unknown_labels(
             assert statement.is_select
             if len(self.statements) == 1:
                 return Result([(1, "nba-1", {"eligible_positions": [{"position": "PG"}]})])
+            if "player_schedule" not in str(statement.compile()):
+                return Result([])  # Slice 4 manifest/assignment reads: no evidence
             return Result([_schedule_row("nba-1", "0022600001", status, datetime.now(timezone.utc), code=code)])
 
     session = ReadOnlySession()
@@ -514,6 +518,8 @@ def test_today_schedule_imported_before_la_target_date_is_stale_not_playable(mon
             assert statement.is_select
             if len(self.statements) == 1:
                 return Result([(1, "nba-1", {"eligible_positions": [{"position": "PG"}]})])
+            if "player_schedule" not in str(statement.compile()):
+                return Result([])  # Slice 4 manifest/assignment reads: no evidence
             return Result([
                 _schedule_row("nba-1", "0022600001", "7:00 pm ET", yesterday_import),
                 _schedule_row("nba-1", "0022600002", "Final", yesterday_import, code=3),
@@ -578,6 +584,8 @@ def test_duplicate_internal_roster_ids_for_nba_player_are_blocked_from_schedule_
             if len(self.statements) == 1:
                 payload = {"eligible_positions": [{"position": "PG"}]}
                 return Result([(1, "nba-1", payload), (2, "nba-1", payload)])
+            if "player_schedule" not in str(statement.compile()):
+                return Result([])  # Slice 4 manifest/assignment reads: no evidence
             return Result([_schedule_row("nba-1", "0022600001", "7:00 pm ET", datetime.now(timezone.utc))])
 
     session = ReadOnlySession()
@@ -695,7 +703,7 @@ def test_database_only_analysis_uses_selects_and_makes_no_http_provider_calls(mo
     ))
 
     assert plan.league_key == "478.l.50505"
-    assert len(session.statements) == 2
+    assert len(session.statements) == 4, "identity, schedule, team-schedule manifest and NBA team assignment reads"
     assert all(statement.is_select for statement in session.statements)
     assert not outbound_attempts
 

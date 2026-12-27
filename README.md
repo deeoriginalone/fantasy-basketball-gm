@@ -1739,3 +1739,114 @@ did not rebuild, restart or otherwise update the running application;
 deployment needs separate authorization. See the
 [dated session](docs/sessions/2026-12-26.md) and
 [current state](docs/status/current-state.md).
+
+> **Dated correction (2026-12-27):** the "not deployed" status above is
+> superseded. On 2026-12-26 at about 15:39 PST (23:39Z) the owner ran
+> `docker compose up --build -d`. A read-only verification found that the
+> production API runs commit `4acac1e`, which includes Slices 1–3. Production
+> read-only acceptance of Slices 1–3 is still outstanding. See the Slice 4
+> section below and
+> `qa-work/2026-12-26-api-provenance-verify/report.md`.
+
+## Milestone 1 Slice 4 — Team-Schedule Completeness and Zero-Game Verification (2026-12-27)
+
+**Status: implemented locally, uncommitted and NOT deployed.** HEAD is
+`4acac1e`. The Slice 4 source changes are still uncommitted.
+
+A missing `player_schedule` row can now be a **verified zero-game day**, but
+only when complete team schedules and the player's current NBA team are
+proven from persisted data. This uses the new contract
+`nba-team-schedule-completeness-v1`
+(`backend/app/services/nba/schedule_completeness.py`).
+
+- **Manifest COMPLETE** requires every one of these; otherwise it is
+  INCOMPLETE and the reasons are listed:
+  - exactly 1,230 regular-season (`002`) games, numbered 1..1230;
+  - the season digits in every game ID match the analysed season;
+  - every game has distinct, non-null home and away teams;
+  - 30 teams, each playing 82 games;
+  - no team playing twice on one date;
+  - a single import snapshot.
+- **Verified zero.** A missing row counts as zero only when **all** of these
+  hold:
+  - the manifest is COMPLETE;
+  - the player has `roster_status` 1;
+  - the player's team is in the manifest;
+  - `players_nba.imported_at` equals the snapshot;
+  - the team has no `002` game on that date;
+  - the player has no `002` row on that date.
+- **Fail closed.** Each of the following leaves the date unknown with a
+  note, never zero:
+  - a disagreement between the player rows and the team's games;
+  - a date whose only team games are postponed or cancelled;
+  - for today's Pacific date, a snapshot imported before Pacific midnight.
+- **API (additive):** the daily `/lineup` and `/lineup/plan` responses gain:
+  - per-player and coverage state `COMPLETE`;
+  - `schedule_completeness_version`;
+  - `schedule_completeness`, with state COMPLETE / INCOMPLETE /
+    NOT_EVALUATED, game and team counts, the snapshot, and counts of verified
+    and unverified team assignments.
+- **Unchanged:** existing model versions, the optimizer and the Waiver
+  Center.
+- **Reads:** 4 SELECTs (identity, schedule, manifest, assignments). There
+  are no provider calls, writes or migrations.
+
+**Persisted-data source gate (read-only, aggregates only):**
+- The manifest is COMPLETE: 1,230 games, 30 teams and a single snapshot from
+  2026-12-26 15:17:30Z.
+- All 16 configured-team roster assignments are verified.
+- 87 `roster_status`-1 players are absent from the latest snapshot. They
+  remain unverified by design.
+
+Evidence: `qa-work/slice4-development/source-gate/`.
+
+**Validation:**
+- Implementer tests: RED was 46 failed and 5 errors, then GREEN with 51 new
+  tests.
+- Focused lineup suites: 195 passed. Regressions: 391 passed.
+- Independent Basketball QA, round 1: **PASS WITH CONDITIONS**.
+  - 81 adversarial tests passed, plus 1 expected failure for QA-F1. QA-F1
+    has since been fixed (see the review-fix round below).
+  - 24 of 30 mutants killed and 6 equivalent.
+- Repository Guardian, review 1: **PASS WITH CONDITIONS**
+  (`qa-work/slice4-development/guardian/review-1.md`).
+- **Review-fix round:**
+  - **QA-F1 closed.** The manifest no longer raises on a malformed or
+    unhashable import timestamp; it returns INCOMPLETE instead.
+  - **Guardian #1 closed.** A date whose only team games are postponed or
+    cancelled now gets a per-player note and stays unknown.
+  - **Guardian #2 resolved by documentation.** The limitation now says that
+    trades, signings and schedule changes such as postponements or
+    reschedules after the import are not detected.
+  - **Implementer:** RED 6 failed / 49 passed, then GREEN 55 completeness
+    tests and 199 focused lineup tests
+    (`qa-work/slice4-development/logs/review-fixes/`).
+  - **QA rerun:** 88 adversarial tests passed (xfail removed), 199 focused,
+    391 regressions, and all 16 targeted mutants killed.
+  - **Final QA decision:** PASS WITH CONDITIONS with no open QA defects
+    (`qa-work/slice4-development/qa/qa-report.md`, "Review-fix round").
+- Repository Guardian final re-review: **PASS WITH CONDITIONS**, limited to
+  documentation bookkeeping
+  (`qa-work/slice4-development/guardian/review-2.md`).
+- Full backend suite: **750 passed, 0 failed**.
+  - Run on disposable tmpfs PostgreSQL, with `DATABASE_URL` =
+    `TEST_DATABASE_URL`.
+  - The harness variant `qa-work/slice4-development/harness/pytest-full.sh`
+    adds a read-only `scripts/` mount so that
+    `tests/test_browser_observer.py` can be collected. The first attempt
+    without that mount failed at collection only, an environment gap
+    already recorded in Slice 3.
+  - Log: `qa-work/slice4-development/logs/final/full-backend-suite.log`.
+
+**Limitations:**
+- Trades, signings and schedule changes such as postponements or reschedules
+  after the import are not detected without an authorized provider refresh.
+- The importer's `as_of` is a UTC date.
+- Yahoo lineup locks, matchup weeks and authenticated ownership remain
+  unverified or BLOCKED.
+- Historical FP/G is not a projection.
+- Not implemented: the frontend Command Center, weekly optimization, IL
+  planning and streaming.
+
+See the [dated session](docs/sessions/2026-12-27.md) and
+[current state](docs/status/current-state.md).

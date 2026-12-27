@@ -613,3 +613,81 @@ Details are in the [dated session](../sessions/2026-12-26.md).
 
 Do not deploy, refresh providers, start OAuth or execute a transaction as part
 of these steps.
+
+## Team-Schedule Completeness and Zero-Game Verification — Milestone 1 Slice 4 (2026-12-27)
+
+**Dated correction (2026-12-27) to Slice 3 next action A above.** The
+deployment has already happened outside a controlled release:
+- On 2026-12-26 at about 15:39 PST the owner ran
+  `docker compose up --build -d`.
+- A read-only verification found that the production API runs `4acac1e`,
+  which includes Slices 1–3
+  (`qa-work/2026-12-26-api-provenance-verify/report.md`).
+- Production read-only acceptance of Slices 1–3 is still outstanding.
+- No fresh backup or rollback image tag exists.
+
+Slice 3 next action B (Slice 4) has been carried out locally.
+
+- **DONE (local):** Slice 4 implementation and the review-fix round.
+  - The contract is `nba-team-schedule-completeness-v1`.
+  - The read-only source gate shows a COMPLETE manifest, with 16 of 16
+    configured-team assignments verified.
+  - Round 1: implementer RED/GREEN with 51 new tests; focused lineup suites
+    195 passed; regressions 391 passed.
+  - Review-fix round:
+    - QA-F1 closed: the manifest never raises; a malformed timestamp gives
+      INCOMPLETE.
+    - Guardian #1 closed: postponed or cancelled-only dates get a
+      per-player note and stay unknown.
+    - Guardian #2 resolved by documentation: changes such as postponements
+      or reschedules after the import are not detected.
+    - Implementer: RED 6 failed / 49 passed, then GREEN 55 completeness
+      tests and 199 focused (`qa-work/slice4-development/logs/review-fixes/`).
+    - QA rerun: 88 adversarial passed, 199 focused, 391 regressions, and all
+      16 targeted mutants killed.
+  - Final QA decision: PASS WITH CONDITIONS with no open QA defects
+    (`qa-work/slice4-development/qa/qa-report.md`, "Review-fix round").
+  - Repository Guardian final re-review: PASS WITH CONDITIONS, limited to
+    documentation bookkeeping
+    (`qa-work/slice4-development/guardian/review-1.md` and `review-2.md`).
+  - The work is **uncommitted and not deployed.**
+- **DONE:** full backend suite, **750 passed, 0 failed**.
+  - Run on disposable tmpfs PostgreSQL, with `DATABASE_URL` =
+    `TEST_DATABASE_URL`.
+  - The harness variant `qa-work/slice4-development/harness/pytest-full.sh`
+    adds a read-only `scripts/` mount so that
+    `tests/test_browser_observer.py` can be collected. The first attempt
+    without that mount failed at collection only, an environment gap
+    already recorded in Slice 3.
+  - Log: `qa-work/slice4-development/logs/final/full-backend-suite.log`.
+- **R10 canonical documentation:** done (local, uncommitted).
+- **Next actions, in order (none is authorized yet):**
+  1. **Slice 4 commit authorization.** All validation is recorded. The owner
+     decides whether to commit and push; the Release Manager prepares the
+     commit and stages named paths only.
+  2. **Controlled deployment.** This covers Slices 1–4. It needs a fresh
+     backup, a rollback image tag and production read-only acceptance of the
+     daily and plan endpoints, including the `schedule_completeness`
+     summary. Separate explicit deployment authorization is required.
+  3. **Caddy TLS renewal recheck.** Run a read-only recheck after about
+     07:56Z on 2026-12-27, when the renewal window opens. A firm answer needs
+     a check after the leaf expires at 11:56:23Z
+     (`qa-work/2026-12-27-caddy-tls-renewal-verification/attempt2/report.md`).
+- **Follow-ups:**
+  - Define a snapshot maximum-age / freshness policy for future-date zero
+    verification (Guardian #2; not part of Slice 4).
+  - Detect trades, signings and schedule changes such as postponements or
+    reschedules after the import, which needs an authorized provider
+    refresh.
+  - Fix the importer's UTC-date `as_of`.
+  - Decide whether to rebuild `player_schedule` without the stale-team
+    players. The 87 `roster_status`-1 players outside the latest snapshot
+    remain unverified.
+- **Still not implemented or verified:**
+  - the frontend Command Center, weekly optimization, IL planning and
+    streaming;
+  - Yahoo lineup locks and matchup weeks;
+  - Yahoo-authenticated ownership, which is BLOCKED.
+
+Do not deploy, refresh providers, start OAuth or execute a transaction as part
+of these steps. See the [dated session](../sessions/2026-12-27.md).

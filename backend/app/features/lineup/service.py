@@ -21,6 +21,7 @@ from app.features.lineup.contracts import (
     LineupPlanSummary,
     LineupResponse,
     OpenStartingSlot,
+    ScheduleCompletenessSummary,
     SuggestedChange,
 )
 from app.features.lineup.optimizer import LineupPlayer, OptimizationResult, optimize_lineup
@@ -31,13 +32,23 @@ from app.features.waivers.contracts import RESOLVED_IDENTITY_STATES
 from app.features.waivers.service import load_context
 from app.services.nba.game_eligibility import counts_for_fantasy_regular_season
 from app.services.nba.game_status import GameStatusEvidence, classify_game_status
+from app.services.nba.schedule_completeness import (
+    TeamScheduleManifest,
+    load_nba_team_assignments,
+    load_team_schedule_manifest,
+    verify_current_team,
+)
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 PLAN_LIMITATIONS = [
     "This is a conditional, read-only plan from the currently persisted roster; it is not saved to Yahoo.",
     "Yahoo lineup-lock, game-time lock, and date-specific eligibility semantics are not verified.",
     "Yahoo player status is not a medical-health guarantee; unknown status remains unknown.",
-    "NBA schedule evidence has no verified completeness manifest. A missing row is not a zero-game finding.",
+    "A missing NBA schedule row is a verified zero-game date only when the persisted regular-season schedule "
+    "passes nba-team-schedule-completeness-v1 (1,230 games, 30 teams x 82 games, one import snapshot) and the "
+    "player's NBA team assignment (roster status 1) comes from that same snapshot; otherwise a missing row is not "
+    "a zero-game finding and stays unknown. Trades or signings, and schedule changes such as postponements or "
+    "reschedules, after that import are not detected.",
     "NBA game status is read from the persisted source code: only gameStatus 1 with a tip-off time and "
     "postponedStatus 'N' is playable; in-progress, postponed and other representations are unverified and unknown.",
     "Historical fantasy points per game are not a future-points projection; actual recorded points are not forecast.",
@@ -80,6 +91,9 @@ class DateScheduleEvidence:
     date_games: dict[int, tuple[int | None, int]] = field(default_factory=dict)
     stale_ids: set[int] = field(default_factory=set)
     game_status_uncertainty: list[str] = field(default_factory=list)
+    # Slice 4: players whose date schedule agrees with a complete team schedule and verified current team.
+    verified_ids: set[int] = field(default_factory=set)
+    completeness_notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -90,6 +104,9 @@ class LineupInputs:
     schedule_collision_ids: set[int]
     query_nba_ids: set[str]
     season: str
+    manifest: TeamScheduleManifest | None = None
+    current_team_ids: dict[int, str] = field(default_factory=dict)
+    schedule_completeness: ScheduleCompletenessSummary | None = None
 
 
 def _schedule_imported_before_la_date(imported_at: datetime | None, target_date: date) -> bool:
@@ -126,6 +143,9 @@ def build_plan(
     stale_date_schedule_ids: set[int] | None = None,
     schedule_collision_ids: set[int] | None = None,
     game_status_uncertainty: list[str] | None = None,
+    verified_schedule_ids: set[int] | None = None,
+    schedule_completeness: ScheduleCompletenessSummary | None = None,
+    schedule_completeness_uncertainty: list[str] | None = None,
 ) -> LineupResponse:
     """Translate the existing waiver context to a conditional daily assignment.
 
@@ -143,6 +163,9 @@ def build_plan(
         stale_date_schedule_ids=stale_date_schedule_ids,
         schedule_collision_ids=schedule_collision_ids,
         game_status_uncertainty=game_status_uncertainty,
+        verified_schedule_ids=verified_schedule_ids,
+        schedule_completeness=schedule_completeness,
+        schedule_completeness_uncertainty=schedule_completeness_uncertainty,
     )[0]
 
 
@@ -158,8 +181,12 @@ def _assemble_plan(
     stale_date_schedule_ids: set[int] | None,
     schedule_collision_ids: set[int] | None,
     game_status_uncertainty: list[str] | None,
+    verified_schedule_ids: set[int] | None = None,
+    schedule_completeness: ScheduleCompletenessSummary | None = None,
+    schedule_completeness_uncertainty: list[str] | None = None,
 ) -> tuple[LineupResponse, OptimizationResult]:
     now = now or datetime.now(timezone.utc)
+    verified_schedule_ids = verified_schedule_ids or set()
     game_status_uncertainty = sorted(set(game_status_uncertainty or []))
     date_games = date_games or {}
     yahoo_eligible_positions = yahoo_eligible_positions or {}
@@ -217,7 +244,10 @@ def _assemble_plan(
             games = None
         else:
             games, completed = date_games.get(internal_id, (None, 0))
-            schedule_state = "PARTIAL" if schedule_rows or games or completed else "UNKNOWN"
+            if internal_id in verified_schedule_ids:
+                schedule_state = "COMPLETE"
+            else:
+                schedule_state = "PARTIAL" if schedule_rows or games or completed else "UNKNOWN"
         if schedule_state not in schedule_qualities:
             schedule_qualities.append(schedule_state)
         value = getattr(getattr(candidate, "ranking_value", None), "value", None)
@@ -296,15 +326,16 @@ def _assemble_plan(
         schedule_coverage = "UNAVAILABLE"
     elif "STALE" in schedule_qualities:
         schedule_coverage = "STALE"
-    elif "PARTIAL" in schedule_qualities:
+    elif "PARTIAL" in schedule_qualities or {"COMPLETE", "UNKNOWN"} <= set(schedule_qualities):
         schedule_coverage = "PARTIAL"
-    elif "UNAVAILABLE" in schedule_qualities:
-        schedule_coverage = "UNAVAILABLE"
+    elif schedule_qualities and set(schedule_qualities) == {"COMPLETE"}:
+        schedule_coverage = "COMPLETE"
     else:
         schedule_coverage = "UNKNOWN"
     uncertainty = list(result.uncertainty)
     uncertainty.extend(unresolved_identity_reasons)
     uncertainty.extend(game_status_uncertainty)
+    uncertainty.extend(schedule_completeness_uncertainty or [])
     if schedule_collision_ids:
         uncertainty.extend(
             f"{contract_players[str(internal_id)].player_name}: NBA player identity collision prevents reliable schedule mapping."
@@ -362,6 +393,7 @@ def _assemble_plan(
         known_value_total=result.known_value_total,
         value_complete=result.value_complete,
         schedule_coverage=schedule_coverage,
+        schedule_completeness=schedule_completeness or ScheduleCompletenessSummary(),
         game_status_uncertainty=game_status_uncertainty,
         source_freshness=source_freshness,
         uncertainty=sorted(set(uncertainty)),
@@ -497,9 +529,17 @@ def classify_date_schedules(
     roster_ids: Iterable[int],
     schedule_collision_ids: set[int],
     player_names: dict[int, str],
+    manifest: TeamScheduleManifest | None = None,
+    current_team_ids: dict[int, str] | None = None,
 ) -> dict[date, DateScheduleEvidence]:
-    """Turn batched rows into per-date (scheduled, completed) counts with fail-closed status handling."""
+    """Turn batched rows into per-date (scheduled, completed) counts with fail-closed status handling.
+
+    With a COMPLETE team-schedule manifest and a verified current team, a date whose player rows exactly match the
+    team's games is verified, a team off-day without rows is a verified zero, and any disagreement is unknown.
+    Without them the Slice 3 result is unchanged.
+    """
     window = set(dates)
+    row_game_ids: dict[date, dict[int, set[str]]] = defaultdict(lambda: defaultdict(set))
     scheduled: dict[date, dict[int, set[str]]] = defaultdict(lambda: defaultdict(set))
     completed: dict[date, dict[int, set[str]]] = defaultdict(lambda: defaultdict(set))
     unknown_status: dict[date, set[int]] = defaultdict(set)
@@ -511,6 +551,7 @@ def classify_date_schedules(
         internal_id = nba_id_to_internal[row.nba_player_id]
         if not counts_for_fantasy_regular_season(row.game_id):
             continue
+        row_game_ids[row.game_date][internal_id].add(row.game_id)
         status = schedule_row_status(row)
         if status.state == "FINAL" and row.game_date > today:
             status = GameStatusEvidence(
@@ -549,8 +590,75 @@ def classify_date_schedules(
                 day.date_games[internal_id] = (len(player_schedule), len(player_completed))
             elif player_completed:
                 day.date_games[internal_id] = (0, len(player_completed))
+        if manifest is not None and manifest.complete and current_team_ids:
+            _verify_date_against_manifest(
+                day,
+                target_date=target_date,
+                today=today,
+                manifest=manifest,
+                current_team_ids=current_team_ids,
+                roster_ids=roster_ids,
+                schedule_collision_ids=schedule_collision_ids,
+                unknown_status_ids=unknown_status[target_date],
+                row_game_ids=row_game_ids[target_date],
+                player_names=player_names,
+            )
         evidence[target_date] = day
     return evidence
+
+
+def _verify_date_against_manifest(
+    day: DateScheduleEvidence,
+    *,
+    target_date: date,
+    today: date,
+    manifest: TeamScheduleManifest,
+    current_team_ids: dict[int, str],
+    roster_ids: Iterable[int],
+    schedule_collision_ids: set[int],
+    unknown_status_ids: set[int],
+    row_game_ids: dict[int, set[str]],
+    player_names: dict[int, str],
+) -> None:
+    """Mark agreeing player dates verified (a team off-day without rows is a verified zero); disagreement is unknown."""
+    today_snapshot_stale = target_date == today and _schedule_imported_before_la_date(
+        manifest.snapshot_imported_at, target_date,
+    )
+    for internal_id in roster_ids:
+        team_id = current_team_ids.get(internal_id)
+        if internal_id in schedule_collision_ids or team_id is None:
+            continue
+        if today_snapshot_stale:
+            note = (
+                f"The complete NBA team schedule was imported before the Pacific date {target_date}; "
+                "zero-game days on that date are not verified."
+            )
+            if note not in day.completeness_notes:
+                day.completeness_notes.append(note)
+            continue
+        if internal_id in day.stale_ids or internal_id in unknown_status_ids:
+            continue
+        team_ids = set(manifest.team_game_ids(team_id, target_date))
+        player_ids = row_game_ids.get(internal_id, set())
+        if team_ids == player_ids:
+            if not team_ids:
+                day.date_games[internal_id] = (0, 0)
+                day.verified_ids.add(internal_id)
+            elif internal_id in day.date_games and day.date_games[internal_id][0] is not None:
+                day.verified_ids.add(internal_id)
+            else:
+                # Every matching row was postponed or cancelled: the date stays unknown, never a zero.
+                day.completeness_notes.append(
+                    f"{player_names.get(internal_id, internal_id)}: team game(s) on {target_date} are postponed or "
+                    "cancelled in the persisted schedule; schedule is unknown."
+                )
+            continue
+        completed_count = day.date_games.get(internal_id, (None, 0))[1]
+        day.date_games[internal_id] = (None, completed_count)
+        day.completeness_notes.append(
+            f"{player_names.get(internal_id, internal_id)}: persisted player schedule disagrees with the complete "
+            f"NBA team schedule on {target_date}; schedule is unknown."
+        )
 
 
 def planning_window(today: date) -> list[date]:
@@ -635,6 +743,8 @@ async def _load_date_evidence(
         await load_schedule_rows(session, inputs.query_nba_ids, inputs.season, dates[0], dates[-1])
         if inputs.query_nba_ids else []
     )
+    if inputs.query_nba_ids:
+        await _load_team_schedule_evidence(session, inputs)
     return classify_date_schedules(
         rows,
         dates=dates,
@@ -646,6 +756,34 @@ async def _load_date_evidence(
             internal_id: getattr(candidate, "player_name", str(internal_id))
             for internal_id, candidate in inputs.context.players.items()
         },
+        manifest=inputs.manifest,
+        current_team_ids=inputs.current_team_ids,
+    )
+
+
+async def _load_team_schedule_evidence(session: AsyncSession, inputs: LineupInputs) -> None:
+    """Two bounded SELECTs: the season's team-schedule manifest, then the roster's persisted NBA team assignments."""
+    manifest = await load_team_schedule_manifest(session, inputs.season)
+    assignments = await load_nba_team_assignments(session, inputs.nba_id_to_internal)
+    current_team_ids: dict[int, str] = {}
+    for nba_id, internal_id in inputs.nba_id_to_internal.items():
+        if internal_id in inputs.schedule_collision_ids:
+            continue
+        team_id, _reason = verify_current_team(manifest, *assignments.get(nba_id, (None, None, None)))
+        if team_id is not None:
+            current_team_ids[internal_id] = team_id
+    roster_size = len(set(inputs.context.roster_ids))
+    inputs.manifest = manifest
+    inputs.current_team_ids = current_team_ids
+    inputs.schedule_completeness = ScheduleCompletenessSummary(
+        state=manifest.state,
+        season=inputs.season,
+        regular_season_games=manifest.regular_season_games,
+        teams=manifest.teams,
+        snapshot_imported_at=manifest.snapshot_imported_at,
+        reasons=list(manifest.reasons),
+        verified_team_assignments=len(current_team_ids),
+        unverified_team_assignments=max(roster_size - len(current_team_ids), 0),
     )
 
 
@@ -668,6 +806,9 @@ def _assemble_date(
         stale_date_schedule_ids=evidence.stale_ids,
         schedule_collision_ids=inputs.schedule_collision_ids,
         game_status_uncertainty=evidence.game_status_uncertainty,
+        verified_schedule_ids=evidence.verified_ids,
+        schedule_completeness=inputs.schedule_completeness,
+        schedule_completeness_uncertainty=evidence.completeness_notes,
     )
 
 
@@ -739,7 +880,8 @@ async def get_lineup_plan(
     *,
     now: datetime | None = None,
 ) -> LineupPlanResponse:
-    """Conditional 14-day plan: one context load, one identity read and one batched schedule read."""
+    """Conditional 14-day plan: one context load, one identity read, one batched schedule read and, when roster NBA
+    IDs exist, one team-schedule manifest read and one NBA team-assignment read."""
     now = now or datetime.now(timezone.utc)
     today = fantasy_date(now)
     dates = planning_window(today)
@@ -803,6 +945,7 @@ async def get_lineup_plan(
         ),
         days=days,
         summary=summary,
+        schedule_completeness=inputs.schedule_completeness or ScheduleCompletenessSummary(),
         source_freshness=days[0].source_freshness if days else {},
         uncertainty=uncertainty,
         blockers=sorted({blocker for day in days for blocker in day.blockers}),

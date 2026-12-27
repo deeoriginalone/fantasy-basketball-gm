@@ -3,6 +3,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.services.nba.schedule_completeness import (
+    EXPECTED_REGULAR_SEASON_GAMES,
+    EXPECTED_TEAMS,
+    SCHEDULE_COMPLETENESS_VERSION,
+)
+
 LINEUP_MODEL_VERSION = "daily-lineup-exact-assignment-v1"
 LINEUP_PLAN_MODEL_VERSION = "lineup-14-day-conditional-plan-v1"
 VALUATION_MODEL_VERSION = "waiver-season-blend-phase8"
@@ -17,7 +23,23 @@ UNRESOLVED_OPEN_SLOT_DESCRIPTION = (
 )
 
 OptimizationStatus = Literal["EXACT", "QUALIFIED", "INCOMPLETE"]
-ScheduleCoverageState = Literal["PARTIAL", "UNKNOWN", "STALE", "UNAVAILABLE"]
+ScheduleCoverageState = Literal["COMPLETE", "PARTIAL", "UNKNOWN", "STALE", "UNAVAILABLE"]
+
+
+class ScheduleCompletenessSummary(BaseModel):
+    """Team-schedule completeness evidence behind verified zero-game dates (read-only, from persisted data)."""
+
+    version: str = SCHEDULE_COMPLETENESS_VERSION
+    state: Literal["COMPLETE", "INCOMPLETE", "NOT_EVALUATED"] = "NOT_EVALUATED"
+    season: str | None = None
+    regular_season_games: int = 0
+    expected_regular_season_games: int = EXPECTED_REGULAR_SEASON_GAMES
+    teams: int = 0
+    expected_teams: int = EXPECTED_TEAMS
+    snapshot_imported_at: datetime | None = None
+    reasons: list[str] = Field(default_factory=list)
+    verified_team_assignments: int = 0
+    unverified_team_assignments: int = 0
 
 
 class LineupAssignment(BaseModel):
@@ -66,6 +88,7 @@ class LineupResponse(BaseModel):
     model_version: str = LINEUP_MODEL_VERSION
     valuation_model_version: str = VALUATION_MODEL_VERSION
     schedule_status_version: str = SCHEDULE_STATUS_VERSION
+    schedule_completeness_version: str = SCHEDULE_COMPLETENESS_VERSION
     league_key: str
     team_key: str
     fantasy_date: date
@@ -88,6 +111,7 @@ class LineupResponse(BaseModel):
     known_value_total: float | None = None
     value_complete: bool = False
     schedule_coverage: ScheduleCoverageState = "UNKNOWN"
+    schedule_completeness: ScheduleCompletenessSummary = Field(default_factory=ScheduleCompletenessSummary)
     game_status_uncertainty: list[str] = Field(default_factory=list)
     source_freshness: dict[str, datetime | None] = Field(default_factory=dict)
     uncertainty: list[str] = Field(default_factory=list)
@@ -157,6 +181,7 @@ class LineupPlanResponse(BaseModel):
     lineup_model_version: str = LINEUP_MODEL_VERSION
     valuation_model_version: str = VALUATION_MODEL_VERSION
     schedule_status_version: str = SCHEDULE_STATUS_VERSION
+    schedule_completeness_version: str = SCHEDULE_COMPLETENESS_VERSION
     league_key: str
     team_key: str
     timezone: str = "America/Los_Angeles"
@@ -170,6 +195,7 @@ class LineupPlanResponse(BaseModel):
     objective: str
     days: list[LineupPlanDay] = Field(default_factory=list)
     summary: LineupPlanSummary
+    schedule_completeness: ScheduleCompletenessSummary = Field(default_factory=ScheduleCompletenessSummary)
     source_freshness: dict[str, datetime | None] = Field(default_factory=dict)
     uncertainty: list[str] = Field(default_factory=list)
     blockers: list[str] = Field(default_factory=list)

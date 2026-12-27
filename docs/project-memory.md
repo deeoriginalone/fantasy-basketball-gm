@@ -1265,3 +1265,62 @@ Durable decisions (deployment status is tracked in
   - Yahoo-authenticated ownership, which is BLOCKED.
 
 See the [dated session](sessions/2026-12-26.md).
+
+## Team-Schedule Completeness and Zero-Game Verification — Milestone 1 Slice 4 (2026-12-27)
+
+The status of this slice is tracked in
+[current state](status/current-state.md). It is implemented locally,
+uncommitted and not deployed. The decisions below refine the Slice 3 rule
+"missing evidence is not zero"; they do not replace it.
+
+- **Contract `nba-team-schedule-completeness-v1`**
+  (`backend/app/services/nba/schedule_completeness.py`). The persisted
+  manifest is COMPLETE only if all of these hold, and otherwise INCOMPLETE
+  with reasons:
+  - exactly 1,230 regular-season (`002`) games, numbered 1..1230;
+  - the season digits in every game ID match the analysed season;
+  - every game has distinct, non-null home and away teams;
+  - 30 teams, each playing 82 games;
+  - no team playing twice on one date;
+  - a single import snapshot.
+
+  The manifest never raises: a malformed or unhashable import timestamp
+  makes it INCOMPLETE.
+- **Verified zero.** A missing player row is a verified zero only when every
+  one of these holds:
+  - the manifest is COMPLETE;
+  - the player has `roster_status` 1;
+  - the player's team is in the manifest;
+  - `players_nba.imported_at` equals the snapshot;
+  - the team has no `002` game on the date;
+  - the player has no `002` row on the date.
+- **Fail closed.** These cases stay unknown, with a note:
+  - any disagreement between the player rows and the team's games;
+  - a date whose only team games are postponed or cancelled (per-player
+    note);
+  - today's Pacific date when the snapshot was imported before Pacific
+    midnight.
+- **States.** `COMPLETE` is a per-player and coverage schedule state. The
+  daily and plan responses add `schedule_completeness_version` and a
+  `schedule_completeness` summary (COMPLETE / INCOMPLETE / NOT_EVALUATED).
+- **Read-only.** 4 SELECTs, with no provider calls, writes or migration.
+  Existing model versions, the optimizer and the Waiver Center are
+  unchanged.
+- **Current team assignment is snapshot-bound.** Snapshot age is the only
+  freshness evidence available. Trades, signings and schedule changes such
+  as postponements or reschedules after the import therefore cannot be
+  detected without an authorized provider refresh. Slice 4 has no
+  snapshot maximum-age policy for future-date zero verification; that is
+  a follow-up. Players absent from the latest snapshot remain unverified by
+  design; the source gate found 87 such `roster_status`-1 players.
+- **Still not established:**
+  - Yahoo lineup locks and matchup weeks;
+  - Yahoo-authenticated ownership, which is BLOCKED.
+
+  Historical FP/G remains a historical value, not a projection.
+- **Dated correction (2026-12-27) to Slice 3 deployment status.** The
+  production API has been verified running `4acac1e` (Slices 1–3) since the
+  owner's 2026-12-26 ~15:39 PST rebuild. Production read-only acceptance is
+  still outstanding.
+
+See the [dated session](sessions/2026-12-27.md).

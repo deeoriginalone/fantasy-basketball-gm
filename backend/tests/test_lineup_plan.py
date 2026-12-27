@@ -103,7 +103,10 @@ class _Result:
 
 
 class RecordingSession:
-    """Select-only fake: the first statement is the identity read, later ones are schedule reads."""
+    """Select-only fake: the first statement is the identity read, later ones are schedule reads.
+
+    Slice 4 team-schedule manifest and NBA team-assignment reads return no rows, so these Slice 3 expectations hold.
+    """
 
     def __init__(self, schedule=None):
         self.statements = []
@@ -114,6 +117,8 @@ class RecordingSession:
         assert statement.is_select
         if len(self.statements) == 1:
             return _Result(_identity_rows())
+        if "player_schedule" not in str(statement.compile()):
+            return _Result([])
         params = statement.compile().params
         bounds = sorted(value for value in params.values() if isinstance(value, date))
         start, end = bounds[0], bounds[-1]
@@ -179,7 +184,10 @@ def test_plan_loads_context_once_and_batches_schedule_in_one_select(patched_cont
     session = RecordingSession()
     _plan(session)
     assert len(patched_context) == 1
-    assert len(session.statements) == 2, "one identity read plus one batched 14-day schedule read"
+    assert len(session.statements) == 4, (
+        "one identity read, one batched 14-day schedule read, one team-schedule manifest read and one "
+        "NBA team-assignment read"
+    )
     assert all(statement.is_select for statement in session.statements)
     schedule_sql = str(session.statements[1].compile())
     assert "nba_games" in schedule_sql and "player_schedule" in schedule_sql
