@@ -1,6 +1,21 @@
-# CURRENT STATE — Milestone 1 Slice 4 Team-Schedule Completeness Implemented Locally (Uncommitted, Not Deployed); Slices 1–3 Running in Production Without Acceptance; Yahoo Identity Blocked — 2026-12-27
+# CURRENT STATE — Daily Matchup Command Center / Weekly Points Maximizer V1–V2.2.1 Committed to Main (Not Deployed); Slice 4 Committed (Not Deployed); Yahoo Identity Blocked — 2026-12-27
 
-**Latest milestone status (2026-12-27)**
+**Latest milestone status (2026-12-27): Daily Matchup Command Center and
+Weekly Points Maximizer, V1 through V2.2.1**
+
+| Field | Value |
+|---|---|
+| Scope | `/matchup` page (V1 Daily Matchup Command Center, V2 Weekly Points Maximizer, V2.1 daily windows, V2.2 IL holdover strategy, V2.2.1 per-type transaction eligibility and performance) plus the shared Waiver Center transaction gate |
+| Implemented locally | Yes. V2.2.1 independent QA r2: PASS; Repository Guardian r2: PASS |
+| Committed to Git | Committed to `main` in the 2026-12-27 closeout, on top of `e886b63` (see [session record](../sessions/2026-12-27.md)) |
+| Deployed to production | **NOT DEPLOYED.** Production `api` and `frontend` run older images started 2026-12-27T09:43Z; those images predate V2.2 and V2.2.1 and their content was not verified against any commit. Deployment needs separate owner authorization |
+| Development preview | `http://192.168.0.85:5190/matchup` (isolated, snapshot database; local operator tooling, see below) |
+
+Details are in the section
+[Daily Matchup Command Center and Weekly Points Maximizer — V1 to V2.2.1](#daily-matchup-command-center-and-weekly-points-maximizer--v1-to-v221-2026-12-27)
+before the Phase 10 section.
+
+**Milestone 1 Slice 4 status (as recorded before its commit)**
 
 | Field | Value |
 |---|---|
@@ -9,6 +24,11 @@
 | Status | IMPLEMENTED LOCALLY / VALIDATED. Review-fix round complete: final QA and Repository Guardian re-review are both PASS WITH CONDITIONS, with no open QA defects. Full backend suite: 750 passed, 0 failed |
 | Commit | None. The work is uncommitted on top of HEAD `4acac1e` |
 | Deployment | NOT DEPLOYED |
+
+*Dated correction (2026-12-27): Slice 4 was later committed as `e886b63`
+and pushed to `origin/main`
+(`qa-work/slice4-commit-closeout/08-final-closeout-report.md`). It is still
+not deployed.*
 
 Details are in the Milestone 1 Slice 4 section at the end of this file.
 
@@ -47,6 +67,8 @@ Implemented capabilities (backend only):
 - schedule uncertainty, source freshness and blockers on every date;
 - conditional, non-executable plans. Nothing is saved to or accepted by
   Yahoo, and no frontend Command Center exists.
+  *(Dated correction 2026-12-27: the `/matchup` Command Center now exists;
+  see the V1 to V2.2.1 section below.)*
 
 Details are in the Milestone 1 Slice 3 section at the end of this file.
 
@@ -56,12 +78,138 @@ section at the end of this file. The frontend Command Center, weekly matchup opt
 injury/IL contingency planning are not implemented.
 *Dated correction (2026-12-27): Slice 2 is now running in production as part
 of `4acac1e`, without production acceptance. See the correction at the top
-of this file.*
+of this file. The "not implemented" sentence above is superseded by the
+V1 to V2.2.1 section below.*
 
 **Evidence-roadmap Slice 2 — Yahoo-authenticated identity: BLOCKED at the
 [evidence gate](../sessions/2026-12-26.md).** Yahoo flag
 semantics and the snapshot’s link to the current account remain unverified.
 Configured analysis is unchanged. No resolver or UI change.
+
+## Daily Matchup Command Center and Weekly Points Maximizer — V1 to V2.2.1 (2026-12-27)
+
+**Status:** implemented locally; committed to `main` in the 2026-12-27
+closeout as `efa98b9` (not deployed). Evidence is local in `qa-work/` (not committed):
+`daily-matchup-command-center/` (V1), `weekly-points-maximizer-v2/` (V2),
+`weekly-points-maximizer-v2.1/` (V2.1), `weekly-points-maximizer-v2.2/`
+(V2.2) and `weekly-points-maximizer-v2.2.1/` (V2.2.1).
+
+### Completed functionality
+
+- **V1 — Daily Matchup Command Center:** the `/matchup` route and
+  `GET /api/v1/lineup/context`, reading the existing daily lineup and plan
+  contracts.
+- **V2 — Weekly Points Maximizer:** batched read-only lineup scenarios
+  (`GET .../lineup/scenario` and `.../lineup/scenarios`, model
+  `lineup-add-drop-scenario-v1`); named moves come only from the existing
+  waiver exact-pair transaction analysis; values are labelled
+  HISTORICAL-RATE SCENARIO ESTIMATE (season-blend FP/G times known playable
+  games), never a projection or forecast; manager protection controls held
+  in browser storage only.
+- **V2.1 — daily analysis:** TODAY and TOMORROW windows (single Pacific
+  dates) beside REST OF WEEK, NEXT 7 DAYS and NEXT 14 DAYS; one comparison
+  table with categories A / B / C (V2.2 adds H, hypothetical); saved vs
+  recommended lineup; bounded, abortable reads.
+- **V2.2 — IL holdover strategy:** each injury-slot occupant gets its own IL
+  state (CURRENTLY_IL_ELIGIBLE, POSSIBLE_IL_HOLDOVER, IL_ELIGIBILITY_UNKNOWN,
+  ROSTER_DATA_CONFLICT). A possible holdover no longer makes the whole roster
+  conflicting or capacity UNDETERMINED; real conflicts still fail closed.
+  KEEP IN IL vs ACTIVATE comparison through `activate=ACTIVATE[:DROP]` on
+  the scenarios endpoint; a missing required drop returns `DROP_REQUIRED`.
+  A shared `transaction_eligibility` object gates the Waiver Center and
+  `/matchup` identically.
+- **V2.2.1 — transaction rules and performance:** see below.
+
+### V2.2.1 transaction model
+
+`transaction_eligibility.by_transaction_type` has one entry per type:
+`ADD_ONLY`, `ADD_DROP` and `MOVE_TO_IL_THEN_ADD`
+(`backend/app/features/waivers/contracts.py`, `capacity.py`,
+`transaction_gate.py`; frontend reader
+`frontend/src/transactionEligibility.js`, used by both
+`DailyMatchupCommandCenter.tsx` and `WaiverCenter.tsx`). Each entry carries:
+- `capacity`: SUPPORTED, REQUIRES_DROP, REQUIRES_IL_MOVE, NOT_AVAILABLE or
+  UNDETERMINED;
+- `state`: **CLEAR** (persisted evidence shows no holdover; Yahoo still
+  confirms), **OWNER_OBSERVED_RULE** (see below), **ADDITIONAL_CHECK_REQUIRED**
+  (a hypothetical comparison that needs a Yahoo check) or **BLOCKED**;
+- `basis`: PERSISTED_EVIDENCE, OWNER_OBSERVED_RULE or NONE;
+- `label` (and reasons / unverified checks).
+
+Only CLEAR and OWNER_OBSERVED_RULE keep a model verdict actionable; a
+missing or unknown entry falls back to the top-level state (fail closed).
+
+**Owner-observed rule scope.** `OWNER_OBSERVED_RULE` applies **only to ADD
+ONLY**, and only when an IL holdover exists, at least one regular roster
+spot is open, the current Yahoo week's adds are known and at least one
+remains, the saved slot assignment is dated today in Pacific time, and the
+holdover's eligibility comes from the persisted roster entry. It is
+owner-observed, not provider-verified, and it does **not** establish
+universal Yahoo transaction permission. ADD + DROP and MOVE TO IL THEN ADD
+remain ADDITIONAL_CHECK_REQUIRED while a holdover exists; with zero adds
+remaining every type is BLOCKED; with no open regular spot ADD ONLY is NOT
+AVAILABLE and no spot is invented.
+
+**Dated evidence only (not a current claim).** The team import of
+2026-12-27T03:34Z showed a full roster: 13/13 regular spots, IL 3/3, and 1
+of 4 weekly adds used in Yahoo week 9. One IL occupant was a POSSIBLE IL
+HOLDOVER. With that data ADD ONLY was NOT AVAILABLE and ADD + DROP was a
+hypothetical comparison. The open-spot behaviour was verified only with
+labelled synthetic data.
+
+### Performance (V2.2.1, development preview only)
+
+- `exact_mean` in `waivers/production.py`; bit-identical to
+  `statistics.mean`.
+- Read-only waiver context cache (`waivers/context_cache.py`): fingerprint
+  keyed, TTL 90 s, at most 4 entries, bypassed during a waiver refresh,
+  never stores failures, undetermined capacity or BLOCKED eligibility; off
+  switch `FBGM_WAIVER_CONTEXT_CACHE=0|false|off`. `HEAVY_READ_SLOTS = 1` is
+  unchanged.
+- Frontend: parallel, progressive loading; 250 ms horizon debounce;
+  latest-response guard with aborts; bounded LRU client caches
+  (`frontend/src/loadControl.js`).
+- Dated measurements (QA r2, development preview, Vite dev build, not
+  production): first waiver comparison 40.9 s warm before, 10.85 s cold /
+  5.21 s warm after; all analysis settled 46.1 s warm before, 18.89 s cold /
+  16.79 s warm after (20 s target; thin cold margin). Source:
+  `qa-work/weekly-points-maximizer-v2.2.1/07-performance-after.md`.
+
+### Validation
+
+Historical V2.2.1 results (QA r2, 2026-12-27,
+`qa-work/weekly-points-maximizer-v2.2.1/15-final-report.md` and
+`14-independent-qa.md`):
+- backend full suite 988 passed, 0 failed (disposable PostgreSQL;
+  implementer and QA independently);
+- frontend unit tests 180 passed; `tsc` and build OK;
+- Playwright: matchup 58, waivers 62, synthetic 1;
+- QA live checks 4/4; owner-cap checks 3/3;
+- axe: 0 violations; 0 non-GET requests; 0 JavaScript errors.
+
+Closeout regression (2026-12-27): see docs/sessions/2026-12-27.md
+
+### Production and preview state
+
+- **Not deployed.** Production `api` and `frontend` containers started
+  2026-12-27T09:43Z from older images (StartedAt unchanged through the
+  V2.2.1 QA). Their content was not verified against a commit; they predate
+  V2.2 and V2.2.1. The V2 report also recorded an earlier rebuild at
+  2026-12-27T03:33–03:34Z (the owner later confirmed he initiates
+  production rebuilds) from a working tree that contained
+  uncommitted V1 code (`qa-work/weekly-points-maximizer-v2/12-final-report.md`,
+  item M). The earlier statement that production runs `4acac1e` is
+  therefore no longer verified.
+- **Development preview:** `http://192.168.0.85:5190/matchup` — isolated
+  Vite dev server, preview API without Yahoo credentials on an internal
+  network, tmpfs snapshot database. Controlled by the local, uncommitted
+  operator script
+  `qa-work/weekly-points-maximizer-v2.2/preview/preview.sh start|stop|status`.
+
+### Open items
+
+Listed in [next actions](next-actions.md), section "Daily Matchup Command
+Center and Weekly Points Maximizer — V1 to V2.2.1 closeout (2026-12-27)".
 
 ## Phase 10 Exact-Pair Delta Installed and Verified — 2026-11-29
 
@@ -4429,6 +4577,11 @@ transaction occurred.
 development and this documentation. No commit, push, deployment, Docker or
 database action is authorized.
 
+*Dated correction (2026-12-27): Slice 4 was later committed as `e886b63` and
+pushed to `origin/main` under a separate authorization
+(`qa-work/slice4-commit-closeout/08-final-closeout-report.md`). It remains
+not deployed.*
+
 - **Source files:**
   - new `backend/app/services/nba/schedule_completeness.py`;
   - modified `backend/app/features/lineup/service.py` and `contracts.py`;
@@ -4539,7 +4692,9 @@ Evidence: `qa-work/slice4-development/source-gate/README.md` and
   unverified or BLOCKED.
 - Historical FP/G is not a projection.
 - Not implemented: the frontend Command Center, weekly optimization, IL
-  planning and streaming.
+  planning and streaming. *(Dated correction 2026-12-27: the Command
+  Center, weekly points analysis and IL holdover strategy now exist, V1 to
+  V2.2.1; multi-day streaming sequences are still not implemented.)*
 
 **Production and deployment state (dated correction; supersedes "not
 deployed" in the Slice 3 section above):**
@@ -4550,3 +4705,8 @@ deployed" in the Slice 3 section above):**
 - No fresh backup or rollback image tag exists.
 - Caddy TLS automatic renewal was PENDING at the last check.
 - Slice 4 is not part of the running image.
+- *Later (2026-12-27): the production `api` and `frontend` were rebuilt
+  again (03:33–03:34Z and 09:43Z; the owner confirmed he initiates
+  production rebuilds); their content was not
+  verified against a commit. See the V1 to V2.2.1 section near the top of
+  this file.*

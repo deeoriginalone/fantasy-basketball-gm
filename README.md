@@ -1,8 +1,9 @@
 # Fantasy Basketball GM
 
 Docker-first Yahoo Fantasy Basketball application with a React Draft Room,
-a Championship HQ foundation view and read-only Waiver Center, FastAPI services, and PostgreSQL
-persistence. Yahoo is authoritative for fantasy-league/player identity,
+a Championship HQ foundation view, a read-only Waiver Center, a read-only
+Daily Matchup Command Center / Weekly Points Maximizer (`/matchup`), FastAPI
+services, and PostgreSQL persistence. Yahoo is authoritative for fantasy-league/player identity,
 configuration, and state; persisted NBA and authorized external data provide
 basketball inputs.
 
@@ -13,6 +14,11 @@ The final draft-era baseline preserves the draft module and its history.
 foundation/category baseline and Waiver Center are implemented post-draft
 capabilities, not a complete championship or predictive analytics system.
 See the [gated follow-ups](docs/status/next-actions.md).
+
+The read-only **Daily Matchup Command Center / Weekly Points Maximizer**
+(`/matchup`, V1 through V2.2.1) is committed to `main` but **not deployed**;
+see
+[Daily Matchup Command Center and Weekly Points Maximizer](#daily-matchup-command-center-and-weekly-points-maximizer).
 
 - **Championship HQ foundation:** the home page reads persisted Yahoo league
   settings and team rosters. **Refresh Yahoo baseline** imports league
@@ -894,10 +900,15 @@ Yahoo accepting the move; otherwise **ADD + DROP**. Moving a player to IL
 keeps the player on the roster and is never a drop; players already in IL
 use no non-injury spot. Capacity is **UNDETERMINED** when settings or the
 roster snapshot are not fresh (24-hour rule), a slot assignment is missing,
-an assignment names an unknown slot, slot counts are exceeded, an IL occupant
-no longer lists that IL slot in persisted eligibility, or a slot type has no
-verified semantics. The board then returns **INSUFFICIENT EVIDENCE** with the
-exact blockers; it never manufactures HOLD or assumes a drop. Roster locks,
+an assignment names an unknown slot, slot counts are exceeded, or a slot type
+has no verified semantics. The board then returns **INSUFFICIENT EVIDENCE**
+with the exact blockers; it never manufactures HOLD or assumes a drop. Since
+V2.2, an IL occupant whose persisted eligibility no longer lists that IL
+slot is a **POSSIBLE IL HOLDOVER**, not a roster conflict: capacity stays
+determined and the shared `transaction_eligibility` decides, per
+transaction type, what remains actionable (see
+[Daily Matchup Command Center and Weekly Points Maximizer](#daily-matchup-command-center-and-weekly-points-maximizer)).
+Roster locks,
 game-time locks, claim timing and live IL eligibility remain unverified
 (weekly adds and waiver priority are shown only as context), so every action
 requires Yahoo confirmation.
@@ -1698,6 +1709,11 @@ implementation and validation record](docs/sessions/2026-12-26.md); Milestone 1
 Slice 2 does not unblock the separate evidence-roadmap Slice 2
 Yahoo-authenticated identity gate.
 
+> **Dated correction (2026-12-27):** the "not implemented" sentence above
+> describes 2026-12-26. The frontend Command Center (`/matchup`), weekly
+> points analysis and IL holdover strategy now exist (V1 to V2.2.1); see
+> [Daily Matchup Command Center and Weekly Points Maximizer](#daily-matchup-command-center-and-weekly-points-maximizer).
+
 ## NBA Schedule Status and 14-Day Lineup Plan — Milestone 1 Slice 3 (2026-12-26)
 
 The lineup feature now uses a schedule-status contract verified against the
@@ -1732,6 +1748,7 @@ endpoint for that date.
 - Yahoo lineup locks and matchup weeks remain unverified.
 - Values are historical Yahoo-rule FP/G, not a future-points projection.
 - No frontend has been added; the Command Center is not implemented.
+  *(Dated correction 2026-12-27: superseded by `/matchup`, V1 to V2.2.1.)*
 
 **Status:** implemented and validated, then committed as `7c967d2` and pushed
 to `origin/main`. The planner is backend-only and **not deployed**. The push
@@ -1750,8 +1767,14 @@ deployment needs separate authorization. See the
 
 ## Milestone 1 Slice 4 — Team-Schedule Completeness and Zero-Game Verification (2026-12-27)
 
-**Status: implemented locally, uncommitted and NOT deployed.** HEAD is
-`4acac1e`. The Slice 4 source changes are still uncommitted.
+**Status (as recorded before the commit): implemented locally, uncommitted
+and NOT deployed.** HEAD was `4acac1e`.
+
+> **Dated correction (2026-12-27):** Slice 4 was later committed as
+> `e886b63` and pushed to `origin/main`
+> (`qa-work/slice4-commit-closeout/08-final-closeout-report.md`). It is
+> **not deployed**: no controlled deployment of `e886b63` has been
+> authorized or verified.
 
 A missing `player_schedule` row can now be a **verified zero-game day**, but
 only when complete team schedules and the player's current NBA team are
@@ -1846,7 +1869,170 @@ Evidence: `qa-work/slice4-development/source-gate/`.
   unverified or BLOCKED.
 - Historical FP/G is not a projection.
 - Not implemented: the frontend Command Center, weekly optimization, IL
-  planning and streaming.
+  planning and streaming. *(Dated correction 2026-12-27: the Command
+  Center, weekly points analysis and IL holdover strategy now exist; see
+  the next section. Multi-day streaming sequences and Yahoo transaction
+  execution are still not implemented.)*
 
 See the [dated session](docs/sessions/2026-12-27.md) and
 [current state](docs/status/current-state.md).
+
+## Daily Matchup Command Center and Weekly Points Maximizer
+
+V1 (Daily Matchup Command Center), V2 (Weekly Points Maximizer), V2.1
+(daily windows and one comparison table), V2.2 (IL holdover strategy) and
+V2.2.1 (per-type transaction eligibility and performance), recorded
+2026-12-27.
+
+| Stage | Status |
+|---|---|
+| Implemented locally | Yes. Each version passed independent QA and Repository Guardian review (V1, V2 and V2.1 with conditions that were closed or carried as open items); V2.2.1 QA r2 and Guardian r2 are PASS |
+| Committed to Git | Committed to `main` in the 2026-12-27 closeout, on top of `e886b63`; see the [dated session](docs/sessions/2026-12-27.md) |
+| Deployed to production | **No.** The production `api` and `frontend` containers run older images started 2026-12-27T09:43Z. Those images predate V2.2 and V2.2.1, and their content was not verified against any commit. Deployment requires separate owner authorization |
+
+### What the page does
+
+The route is `/matchup` (`frontend/src/App.tsx`), linked as **Daily
+Matchup** in the top bar; the page heading is **WEEKLY POINTS MAXIMIZER**
+(`frontend/src/DailyMatchupCommandCenter.tsx`, display helpers in
+`frontend/src/matchupView.js`). It is display-only: every decision, order,
+gate and number comes from the backend lineup and waiver contracts.
+
+- **Horizons:** TODAY, TOMORROW, REST OF WEEK, NEXT 7 DAYS and NEXT 14
+  DAYS. TODAY and TOMORROW are single America/Los_Angeles dates; the others
+  are rolling windows (`this_week`, `next_7_days`, `next_14_days`). None of
+  them is the Yahoo matchup week, and each response carries that label.
+- **Unified roster table (MY ROSTER AND LINEUP):** one row per rostered
+  player with the day's lineup, window plan totals, saved slot, recommended
+  slot, protection and the backend roster decision.
+- **Saved vs recommended lineup:** the saved slot is the persisted Yahoo
+  roster import; the recommended slot is the conditional optimizer result
+  (SAME / START / BENCH). Nothing is saved to Yahoo.
+- **Verified schedule evidence:** schedule state comes from the Slice 3
+  status contract and Slice 4 completeness contract. Unknown or missing
+  evidence is never zero.
+- **Usable starting opportunities:** usable starts (a playable game and a
+  starting slot) are reported separately from scheduled games.
+- **Named waiver comparisons:** one table of named ADD / DROP pairs from
+  the backend waiver transaction analysis, plus per-drop replacement reads
+  for up to three backend-derived drop candidates. Categories: **A**
+  actionable, **H** HYPOTHETICAL — YAHOO CHECK REQUIRED, **B** watchlist /
+  potential targets, **C** blocked. C never outranks A, and backend order is
+  preserved.
+- **Historical-rate scenario estimates:** the lineup scenario contract
+  (`lineup-add-drop-scenario-v1`) labels each value **HISTORICAL-RATE
+  SCENARIO ESTIMATE**: season-blend FP/G times known playable games. It is a
+  historical rate, not a projection or forecast, and it is shown only when
+  the value is complete. Waiver model indexes are never shown as fantasy
+  points.
+- **IL Holdover Strategy:** shown when injury slots are occupied. Each
+  occupant has its own IL state: CURRENTLY_IL_ELIGIBLE,
+  POSSIBLE_IL_HOLDOVER, IL_ELIGIBILITY_UNKNOWN or ROSTER_DATA_CONFLICT
+  (`backend/app/features/waivers/capacity.py`). A verified holdover is never
+  claimed, because only the latest roster snapshot is stored.
+- **Keep vs activate:** SCENARIO A — KEEP IN IL (baseline) against SCENARIO
+  B — ACTIVATE, with roster flexibility, usable starts and historical-rate
+  FP per date. When every non-injury spot is full the activation needs a
+  drop; requesting it without one returns the typed error `DROP_REQUIRED`.
+  Return timing is not inferred.
+- **Player protection controls:** UNDECIDED, PROTECTED or OPEN TO DROP per
+  player, stored only in the browser (`localStorage` key
+  `fbgm.weeklyMaximizer.protection.v1:{team_key}`) and never sent to the
+  server. PROTECTED players are excluded from drop options and actionable
+  moves, and the page says how many moves were hidden.
+- **Waiver Center integration:** `/matchup` links to the full Waiver Center
+  (`/waivers`). Both pages read transaction eligibility through the same
+  fail-closed reader (`frontend/src/transactionEligibility.js`), so
+  eligibility, verdicts and FP values match.
+
+### Transaction eligibility (V2.2.1)
+
+The shared `transaction_eligibility` object
+(`backend/app/features/waivers/contracts.py`, built in `capacity.py` and
+applied by `transaction_gate.py`) keeps a top-level state (CLEAR /
+YAHOO_CHECK_REQUIRED / BLOCKED) and adds `by_transaction_type` with one entry
+each for `ADD_ONLY`, `ADD_DROP` and `MOVE_TO_IL_THEN_ADD`. Each entry has a
+`capacity`, a `state` (CLEAR, OWNER_OBSERVED_RULE, ADDITIONAL_CHECK_REQUIRED
+or BLOCKED), a `basis` (PERSISTED_EVIDENCE, OWNER_OBSERVED_RULE or NONE) and
+a `label`. A row stays model-actionable only when its own type is CLEAR or
+OWNER_OBSERVED_RULE; a missing or unknown entry fails closed.
+
+**Owner-observed ADD ONLY rule.** ADD ONLY may rest on owner-observed Yahoo
+behaviour (state and basis `OWNER_OBSERVED_RULE`) only when all of these
+hold:
+- an IL holdover is on the roster;
+- at least one regular (non-injury) roster spot is open;
+- weekly adds for the current Yahoo week are known and at least one remains;
+- the saved slot assignment is dated today (Pacific);
+- the holdover's eligible positions come from the persisted roster entry.
+
+The rule is not provider-verified and is labelled "confirm in Yahoo". It
+does **not** establish general Yahoo transaction permission: with a
+holdover, ADD + DROP and MOVE TO IL THEN ADD stay ADDITIONAL_CHECK_REQUIRED
+(hypothetical comparisons), and the top-level state is never CLEAR. With no
+weekly adds left, every type is BLOCKED (WEEKLY ACQUISITION LIMIT REACHED).
+At most min(open regular spots, adds remaining) owner-rule adds are
+suggested (`owner_rule_add_limit`).
+
+### API (read-only, GET only)
+
+- `GET /api/v1/lineup/context`
+- `GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup?date=YYYY-MM-DD`
+- `GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup/plan`
+- `GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup/scenario?add_player_id=&drop_player_id=&window=`
+- `GET /api/v1/leagues/{league_key}/teams/{team_key}/lineup/scenarios?pairs=ADD:DROP,...&activate=ACTIVATE[:DROP],...&window=`
+  (at most five pairs plus activations)
+- the existing Waiver Center GET endpoints.
+
+### Operator workflow
+
+1. Open `/matchup` and choose a horizon.
+2. Review the lineup, usable starts, named comparisons and, when present,
+   the IL Holdover Strategy.
+3. Mark players PROTECTED or OPEN TO DROP if needed.
+4. Open the Waiver Center for full detail.
+5. Make any move **manually in Yahoo**. The app is read-only analysis: it
+   does not execute Yahoo transactions, save lineups or refresh providers
+   from this page.
+
+### Performance (V2.2.1)
+
+- `exact_mean` (`backend/app/features/waivers/production.py`) replaces
+  `statistics.mean` in the hot path and is bit-identical to it.
+- A bounded, read-only waiver context cache
+  (`backend/app/features/waivers/context_cache.py`) is shared by waiver and
+  lineup reads. It is keyed by a data fingerprint, has a short TTL and a
+  small LRU bound, is bypassed while a waiver refresh runs, and never stores
+  failures, undetermined capacity or BLOCKED eligibility. Set
+  `FBGM_WAIVER_CONTEXT_CACHE` to `0`, `false` or `off` to disable it.
+- Heavy-read admission is unchanged (`HEAVY_READ_SLOTS = 1`).
+- Frontend (`frontend/src/loadControl.js`): parallel, progressive loading
+  instead of a request waterfall, a debounced horizon switch, a
+  latest-response guard with aborted obsolete requests, and bounded client
+  caches.
+
+The measured gains are from the development preview only (dated figures
+are in `docs/status/current-state.md`). Production performance through Caddy
+and a production build has not been measured.
+
+### Development preview
+
+A development preview runs at `http://192.168.0.85:5190/matchup`: an
+isolated Vite dev server, a preview API with no Yahoo credentials on an
+internal network, and a tmpfs snapshot database copied read-only from
+production (Yahoo credential data excluded). A DEVELOPMENT PREVIEW banner is
+shown only when `VITE_FBGM_ENV_LABEL` is set; production builds do not set
+it. The control script
+`qa-work/weekly-points-maximizer-v2.2/preview/preview.sh start|stop|status`
+is local operator tooling: `qa-work/` is not committed to Git.
+
+### Limitations
+
+- The owner-observed ADD ONLY rule has been exercised only with synthetic
+  data; the saved roster was full when it was checked.
+- Acquisition counts come from the team import. After 24 hours they, and the
+  owner-observed rule, degrade to a check-required state.
+- Yahoo transaction timing, game-time locks and waiver-claim processing are
+  not verified.
+- Open defects and follow-ups are listed in
+  [next actions](docs/status/next-actions.md).

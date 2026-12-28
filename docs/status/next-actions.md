@@ -105,6 +105,11 @@ historical, stat-based evidence behind it, never a projection.
 
 ## Immediate
 
+**Latest (2026-12-27):** the Daily Matchup Command Center / Weekly Points
+Maximizer V1 to V2.2.1 is delivered locally and committed to `main` (not
+deployed). Its open items and the deployment gate are in
+[the closeout section below](#daily-matchup-command-center-and-weekly-points-maximizer--v1-to-v221-closeout-2026-12-27).
+
 The Phase-5 deployment, the first refresh, the 2026-11-14 acceptance-fix
 patch, the Phase-6 deployment (2026-11-14 21:30 UTC), the Phase-6 ordering
 and wording cleanup deployment (2026-11-15 02:36 UTC) and the heavy-read
@@ -556,7 +561,9 @@ and reviewer conditions are recorded in the
 [dated session](../sessions/2026-12-26.md). This closeout does not modify or
 unblock evidence-roadmap Slice 2 (Yahoo-authenticated identity) above.
 The frontend Command Center, weekly matchup optimization, and advanced
-injury/IL contingency planning are not implemented. NBA schedule
+injury/IL contingency planning are not implemented. *(Dated correction
+2026-12-27: superseded by V1 to V2.2.1; see the closeout section at the end
+of this file.)* NBA schedule
 `game_status` is stored from the provider's `gameStatusText`; the persisted
 labels for upcoming games have not been checked. If they are tip-off times
 rather than `Scheduled`, the lineup fails closed as `INCOMPLETE` until a
@@ -609,7 +616,9 @@ Details are in the [dated session](../sessions/2026-12-26.md).
 - **Not implemented:** the frontend Command Center, weekly matchup
   optimization, advanced injury/IL planning and waiver streaming. The Yahoo
   lock, matchup-week and authenticated-ownership gates remain unverified or
-  BLOCKED.
+  BLOCKED. *(Dated correction 2026-12-27: the Command Center, weekly points
+  analysis and IL holdover strategy now exist, V1 to V2.2.1; the Yahoo gates
+  are unchanged.)*
 
 Do not deploy, refresh providers, start OAuth or execute a transaction as part
 of these steps.
@@ -650,7 +659,9 @@ Slice 3 next action B (Slice 4) has been carried out locally.
   - Repository Guardian final re-review: PASS WITH CONDITIONS, limited to
     documentation bookkeeping
     (`qa-work/slice4-development/guardian/review-1.md` and `review-2.md`).
-  - The work is **uncommitted and not deployed.**
+  - The work is **uncommitted and not deployed.** *(Dated correction
+    2026-12-27: later committed as `e886b63` and pushed; still not
+    deployed.)*
 - **DONE:** full backend suite, **750 passed, 0 failed**.
   - Run on disposable tmpfs PostgreSQL, with `DATABASE_URL` =
     `TEST_DATABASE_URL`.
@@ -664,7 +675,9 @@ Slice 3 next action B (Slice 4) has been carried out locally.
 - **Next actions, in order (none is authorized yet):**
   1. **Slice 4 commit authorization.** All validation is recorded. The owner
      decides whether to commit and push; the Release Manager prepares the
-     commit and stages named paths only.
+     commit and stages named paths only. **DONE:** committed as `e886b63`
+     and pushed
+     (`qa-work/slice4-commit-closeout/08-final-closeout-report.md`).
   2. **Controlled deployment.** This covers Slices 1–4. It needs a fresh
      backup, a rollback image tag and production read-only acceptance of the
      daily and plan endpoints, including the `schedule_completeness`
@@ -685,9 +698,53 @@ Slice 3 next action B (Slice 4) has been carried out locally.
     remain unverified.
 - **Still not implemented or verified:**
   - the frontend Command Center, weekly optimization, IL planning and
-    streaming;
+    streaming *(dated correction 2026-12-27: the Command Center, weekly
+    points analysis and IL holdover strategy now exist, V1 to V2.2.1;
+    multi-day streaming sequences do not)*;
   - Yahoo lineup locks and matchup weeks;
   - Yahoo-authenticated ownership, which is BLOCKED.
 
 Do not deploy, refresh providers, start OAuth or execute a transaction as part
 of these steps. See the [dated session](../sessions/2026-12-27.md).
+
+## Daily Matchup Command Center and Weekly Points Maximizer — V1 to V2.2.1 closeout (2026-12-27)
+
+- **DONE (delivered locally and committed to `main`; NOT deployed):**
+  - V1 Daily Matchup Command Center (`/matchup`);
+  - V2 Weekly Points Maximizer (batched lineup scenarios, named waiver
+    comparisons, historical-rate scenario estimates, protection controls);
+  - V2.1 TODAY / TOMORROW windows and the single comparison table;
+  - V2.2 IL holdover classification, KEEP vs ACTIVATE comparison and the
+    shared transaction eligibility;
+  - V2.2.1 per-type transaction eligibility (owner-observed ADD ONLY rule)
+    and performance stabilization.
+
+  V2.2.1 independent QA r2 and Repository Guardian r2 are PASS. Details and
+  dated validation are in [current state](current-state.md).
+- **Deployment (not authorized):** the controlled deployment in Slice 4
+  next action 2 now also covers V1 to V2.2.1. It still needs a fresh
+  backup, a rollback image tag, production read-only acceptance (including
+  `/matchup` and `/waivers` through Caddy) and separate explicit owner
+  authorization. The current production images (started 2026-12-27T09:43Z)
+  predate V2.2 and their content is unverified.
+
+**Open items (none blocks the commit; none is authorized yet):**
+
+| ID | Severity | Item | Recommended action |
+|---|---|---|---|
+| D-V221-01 | MINOR | The acquisition panel briefly shows "ACQUISITION AVAILABILITY NOT VERIFIED" while waiver reads are loading | Show a loading label until the acquisition context arrives |
+| G-N1 | MINOR | Context-cache pickle/unpickle runs on the event loop | Move it to `asyncio.to_thread` |
+| QA-N1 | INFO | The FP column shows "NOT ESTIMABLE" for rows that were not checked | Consider "NOT CHECKED" wording |
+| QA-N3 | RISK | Cold all-settled load has only a thin margin against the 20 s target (development preview) | Monitor; G-N1 would help |
+| L-1 | LIMITATION | The owner-observed open-slot ADD ONLY rule is verified only synthetically; the saved roster was full | Re-verify read-only when a regular spot is open |
+| L-2 | LIMITATION | Acquisition freshness has a 24-hour source-age limit; afterwards adds and the owner rule degrade to check-required (fail closed) | A team import needs owner authorization |
+| Yahoo timing | LIMITATION | Yahoo transaction timing, game-time locks and waiver-claim processing are not fully verified | Needs a verified Yahoo source contract (evidence-roadmap Slice 4) |
+| IL history | LIMITATION | No append-only historical roster evidence exists, so an IL holdover can never be VERIFIED (only POSSIBLE) | Design roster-history persistence (separate approval; schema change) |
+| L-3 | LIMITATION | Production performance is not measured through Caddy or a production build; server-side abort propagation through a proxy is unverified | Measure during production acceptance |
+| L-5 | FOLLOW-UP | ACTIVATE + IL SWAP is not modelled; drop candidates are not ordered by Phase 9 rank | Future slice |
+| L-6 | LIMITATION | NEXT 14 DAYS was not checked live (TODAY, TOMORROW and NEXT 7 DAYS were) | Include it in production acceptance |
+| Deploy | GATE | Production deployment requires separate owner authorization | See the deployment item above |
+
+Source: `qa-work/weekly-points-maximizer-v2.2.1/13-defects-and-limitations.md`
+(local, not committed). Do not deploy, refresh providers, start OAuth or
+execute a Yahoo transaction as part of these steps.

@@ -631,10 +631,13 @@
   and status evidence that is not stale or missing; it is conditional on Yahoo
   and never a drop. IL occupants use no non-injury spot, cannot fill lineup
   slots and cannot be dropped to open one. Stale settings or roster (24-hour
-  rule), missing or unknown slot assignments, over-filled slots, an IL
-  occupant without IL eligibility, or unsupported slot types make capacity
+  rule), missing or unknown slot assignments, over-filled slots or
+  unsupported slot types make capacity
   **UNDETERMINED**: return INSUFFICIENT EVIDENCE with exact blockers, never
-  HOLD and never an assumed drop. Roster/game-time locks, claim timing and
+  HOLD and never an assumed drop. An IL occupant whose persisted eligibility
+  no longer lists the slot is a possible IL holdover, not a capacity
+  conflict (see the Daily Matchup / Weekly Points Maximizer rules below).
+  Roster/game-time locks, claim timing and
   live IL eligibility remain unverified (weekly adds are context only); every
   action needs Yahoo confirmation.
 - Action types are ADD ONLY, MOVE TO IL THEN ADD, ADD + DROP, WATCH, HOLD and
@@ -1212,7 +1215,9 @@ does not call providers, write database rows, execute transactions, or add a
 frontend. Schedule absence or stale/partial evidence is not treated as zero;
 Yahoo locks/date eligibility and full schedule completeness are unverified.
 Actual recorded points are not loaded. The frontend Command Center, weekly matchup optimization, and advanced
-injury/IL contingency planning are not implemented.
+injury/IL contingency planning are not implemented. *(Dated correction
+2026-12-27: superseded by the Daily Matchup / Weekly Points Maximizer
+section below.)*
 Implementation, source paths, negative cases, and final focused validation are
 recorded in [the dated session](sessions/2026-12-26.md). This is separate from
 the still blocked evidence-roadmap Slice 2 Yahoo-authenticated identity gate.
@@ -1269,8 +1274,8 @@ See the [dated session](sessions/2026-12-26.md).
 ## Team-Schedule Completeness and Zero-Game Verification — Milestone 1 Slice 4 (2026-12-27)
 
 The status of this slice is tracked in
-[current state](status/current-state.md). It is implemented locally,
-uncommitted and not deployed. The decisions below refine the Slice 3 rule
+[current state](status/current-state.md) (dated correction 2026-12-27:
+committed as `e886b63`, not deployed). The decisions below refine the Slice 3 rule
 "missing evidence is not zero"; they do not replace it.
 
 - **Contract `nba-team-schedule-completeness-v1`**
@@ -1324,3 +1329,70 @@ uncommitted and not deployed. The decisions below refine the Slice 3 rule
   still outstanding.
 
 See the [dated session](sessions/2026-12-27.md).
+
+## Daily Matchup Command Center and Weekly Points Maximizer (V1 to V2.2.1)
+
+Durable rules for `/matchup` and the shared Waiver Center transaction
+interpretation. Status, dated counts and measurements live in
+[current state](status/current-state.md), not here.
+
+1. **Yahoo is authoritative** for fantasy roster and league data: slots,
+   eligibility, statuses, settings and weekly acquisition counts.
+2. **Persisted NBA data** supplies stats and schedules. The page never calls
+   a provider.
+3. **IL occupancy and current IL eligibility are separate facts.** Occupying
+   an IL slot does not prove the player is still IL-eligible, and losing
+   eligibility does not remove him from the slot.
+4. **An IL holdover is not automatically a global roster conflict.** An IL
+   occupant whose persisted eligibility no longer lists the slot is a
+   POSSIBLE IL HOLDOVER; capacity stays determined. Only real data conflicts
+   (unknown or over-filled slots) are ROSTER_DATA_CONFLICT and fail closed.
+   A holdover is never VERIFIED without historical roster evidence.
+5. **Owner-observed ADD ONLY rule.** ADD ONLY may rest on owner-observed
+   Yahoo behaviour only when an IL holdover exists, at least one regular
+   roster spot is open, the current week's adds are known with at least one
+   remaining, the saved slot assignment is dated today (Pacific), and the
+   holdover's eligibility comes from the persisted roster entry. It is
+   labelled owner-observed (never CLEAR or provider-verified) and does not
+   establish general Yahoo transaction permission.
+6. **Transaction types have separate eligibility.** ADD_ONLY, ADD_DROP and
+   MOVE_TO_IL_THEN_ADD each carry their own capacity, state (CLEAR,
+   OWNER_OBSERVED_RULE, ADDITIONAL_CHECK_REQUIRED, BLOCKED), basis and label
+   in `transaction_eligibility.by_transaction_type`. Only CLEAR and
+   OWNER_OBSERVED_RULE are model-actionable; a missing or unknown entry
+   fails closed. With no weekly adds left every type is BLOCKED.
+7. **Hypothetical scoring analysis is separate from execution.** A gated row
+   keeps its model values for comparison (HYPOTHETICAL — YAHOO CHECK
+   REQUIRED) but is never presented as an executable move.
+8. **Waiver Center and the Maximizer share transaction interpretation.**
+   Both read the same backend object through one fail-closed frontend
+   reader; they must never disagree on eligibility, verdicts or FP values.
+9. **Historical-rate scenario estimates are not forecasts.** They are
+   labelled HISTORICAL-RATE SCENARIO ESTIMATE, use historical season-blend
+   FP/G with known playable games, and appear only when value-complete.
+   Return timing and future status are never inferred.
+10. **The waiver model index is not a fantasy-point estimate** and is never
+    shown as FP.
+11. **Missing evidence is not zero.** Unknown schedules, statuses, adds or
+    eligibility stay unknown or check-required.
+12. **Protected players cannot become actionable drop recommendations.**
+    Manager protection (UNDECIDED / PROTECTED / OPEN TO DROP) is a local
+    browser preference, never sent to the server; PROTECTED players are
+    excluded from drop options and actionable moves, and hidden moves are
+    disclosed.
+13. **Permanent-drop protections remain.** The Phase 9 permanent-drop gate,
+    the Phase 10 exact-pair delta and the single FP engine are reused, not
+    bypassed or duplicated.
+14. **The context cache must preserve freshness and evidence gates.** It is
+    read-only, keyed by a data fingerprint, bounded by a short TTL and entry
+    limit, bypassed while a waiver refresh runs, never stores failures,
+    undetermined capacity or BLOCKED eligibility, never stores a build during
+    which the fingerprint changed, and can be disabled with
+    `FBGM_WAIVER_CONTEXT_CACHE=0|false|off`.
+15. **Heavy-read admission remains bounded** (`HEAVY_READ_SLOTS = 1`).
+    Performance work must not widen it.
+16. **The development preview is isolated from production:** its own
+    containers, an internal network, no Yahoo credentials and a snapshot
+    database. Preview results are not production evidence.
+17. **No Yahoo transaction execution is implemented.** All analysis is
+    read-only; the owner executes any move manually in Yahoo.
