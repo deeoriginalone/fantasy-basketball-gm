@@ -31,6 +31,16 @@ function load(states = []) {
   return exports;
 }
 
+// V2.2.1: sections read the shared eligibility scope with useContext. Calling a component as a plain function (no
+// renderer) has no hook dispatcher, so this loader reads the context's default value (null = fail closed) instead.
+function loadHookFree() {
+  const exports = {};
+  const loader = (name) => name === "./api" ? { api: {} } : name === "react" ? { ...React, useContext: (context) => context._currentValue }
+    : name === "react-router-dom" ? { Link: ({ to, children }) => React.createElement("a", { href: to }, children) } : require(name);
+  new Function("require", "exports", output)(loader, exports);
+  return exports;
+}
+
 function loadApi() {
   const exports = {};
   new Function("require", "exports", apiOutput)(require, exports);
@@ -329,7 +339,12 @@ const freshness = [
   { source: "Your saved Yahoo roster", state: "stale", as_of: "2026-10-25T18:20:50Z", detail: "Yahoo slot assignments saved for 0 of 13 players; fresh for 24 hours." },
   { source: "NBA game logs", state: "stale", as_of: "2026-10-25T19:04:00Z", detail: "Latest persisted game 2026-10-24; Recent uses the last 14 days." },
 ];
+// V2.2 Guardian r1 MINOR-3: an absent transaction_eligibility fails closed, so ungated fixtures say CLEAR explicitly.
+const CLEAR_ELIGIBILITY = { state: "CLEAR", label: "CLEAR", headline: null, reasons: [], il_holdovers: [],
+  // V2.2.1: per-type eligibility is required; a legacy object without it fails closed.
+  by_transaction_type: ["ADD_ONLY", "ADD_DROP", "MOVE_TO_IL_THEN_ADD"].map((transaction_type) => ({ transaction_type, capacity: transaction_type === "ADD_ONLY" ? "SUPPORTED" : "REQUIRES_DROP", state: "CLEAR", basis: "PERSISTED_EVIDENCE", label: "CLEAR", reasons: [], unverified_checks: [] })) };
 const board = (dropId = 2, mode = "this_week", order = [1, 3], best_add_for_team_id = null) => ({
+  transaction_eligibility: CLEAR_ELIGIBILITY,
   league_key: "478.l.50505", team_key: "478.l.50505.t.9", team_name: "Box Score Bully",
   mode, generated_at: "2026-10-25T00:00:00Z", model_version: VERSION,
   weights: { roster_fit: .35, player_value: .25, opportunity: .15, schedule: .15, acquisition_value: .1 },
@@ -372,6 +387,7 @@ const transactionAnalysis = (best = null, tweaks = {}) => {
   const supportedAdd = candidate(1, "Available Center", drop(4, 5), { recommended_action: "ADD", recommended_action_type: "ADD_DROP",
     evidence_blockers: [], action_label: "ADD Available Center + DROP Bench Forward." });
   return {
+    transaction_eligibility: CLEAR_ELIGIBILITY,
     team_name: "Box Score Bully", mode: "this_week", model_version: VERSION, decision: best ? "ADD" : "HOLD",
     best_transaction: best ? { ...swap, add_player: supportedAdd, decision: "ADD" } : null,
     watch_transactions: [swap], top_supported_transactions: [],
@@ -655,7 +671,7 @@ test("compare a specific drop renders the backend order: a supported move before
   assert.equal(html.match(/<dt>Selected drop<\/dt><dd>Bench Forward<\/dd>/g).length, 2, "every card compares the same selected drop");
   assert.match(html, /Ordered by the backend: supported moves first, then WATCH, HOLD and insufficient evidence; within each group by measured net improvement\./);
   // The higher-net WATCH is never the answer: the supported pair is, and the WATCH stays subordinate raw evidence.
-  assert.match(html, /BEST VALID REPLACEMENT:<\/span> <strong>Supported Guard<\/strong> <span class="waiver-verdict is-supported_add">SUPPORTED ADD<\/span>/);
+  assert.match(html, /BEST MODEL-SUPPORTED REPLACEMENT \(comparison\):<\/span> <strong>Supported Guard<\/strong> <span class="waiver-verdict is-supported_add">SUPPORTED ADD<\/span>/);
   assert.match(html, /HIGHEST RAW MODEL COMPARISON — not a recommendation<\/p><p><strong>Watch Center<\/strong> <span class="waiver-verdict is-watch_only">WATCH ONLY<\/span>/);
   assert.doesNotMatch(html, /Top measured option/);
   // The page renders the backend order as received and never re-sorts by net.
@@ -1333,7 +1349,9 @@ test("details lead with the roster decision and show only backend form, season a
   const { ImpactContent } = load();
   const player = candidate(1, "Available Center", drop(4, .728), { recommended_action_type: "ADD_DROP", action_label: "ADD Available Center + DROP Bench Forward.",
     evidence_blockers: [], schedule: { ...candidate(1, "x").schedule, next_14_days_games: 7, rest_of_season_games: 58 }, ...formed() });
-  const html = render(ImpactContent, { impact: { model_version: VERSION, candidate: player, comparison: player.comparison, limitations: [] }, selectedDropId: null });
+  // V2.2.1: the verdict is shown as SUPPORTED ADD only under CLEAR transaction eligibility (absent = fail closed).
+  const html = render(ImpactContent, { impact: { model_version: VERSION, candidate: player, comparison: player.comparison, limitations: [],
+    roster_capacity: { transaction_eligibility: CLEAR_ELIGIBILITY } }, selectedDropId: null });
   assert.match(html, /<span class="waiver-intent is-stream">STREAM<\/span>/);
   assert.match(html, /<h3>ROSTER DECISION<\/h3><dl class="waiver-move-facts"><div><dt>ADD<\/dt><dd>Available Center<\/dd><\/div><div><dt>DROP<\/dt><dd>Bench Forward<\/dd><\/div><div><dt>NET<\/dt><dd>\+0\.73 roster-index points<\/dd><\/div><div><dt>VERDICT<\/dt><dd><span class="waiver-verdict is-supported_add">SUPPORTED ADD<\/span><\/dd><\/div><\/dl>/);
   assert.match(html, /<p><strong>WHY:<\/strong> Roster fit: matched starting slots 3 to 3 of 2, \+0\.73 index points\. Net modeled change: \+0\.73\.<\/p>/, "the backend explanation, not a generic claim");
@@ -1610,7 +1628,7 @@ test("compare a specific drop: a rejected raw leader is never the answer; HOLD t
   const html = dropView([held, row], summary);
   const header = answerHeader(html);
   // A: no favorable "top" wording for the rejected pair; the primary answer is HOLD <selected drop>.
-  assert.doesNotMatch(html, /Top measured option|BEST VALID REPLACEMENT/);
+  assert.doesNotMatch(html, /Top measured option|BEST MODEL-SUPPORTED REPLACEMENT/);
   assert.match(header, /<p class="waiver-outcome"><strong>HOLD Bench Forward<\/strong><\/p><p class="waiver-option-headline">No supported or WATCH replacement exists for DROP Bench Forward;/);
   // B: the rejected comparison stays visible below the answer with its verdict, both nets and the rejection reason.
   const raw = header.slice(header.indexOf("HIGHEST RAW MODEL COMPARISON"));
@@ -1623,7 +1641,7 @@ test("compare a specific drop: a rejected raw leader is never the answer; HOLD t
   assert.match(html, /Each comparison uses only the selected drop: Bench Forward\./);
   assert.match(raw, />Analyze ADD Available Center \/ DROP Bench Forward<\/button>/);
   const opened = [];
-  const { SelectedDropAnswer } = load();
+  const { SelectedDropAnswer } = loadHookFree();
   const buttons = expand(SelectedDropAnswer({ board: { ...board(4), candidates: [held, row], drop_summary: summary },
     selectedDropId: 4, onAnalyze: (id) => opened.push(id) })).filter((node) => node.type === "button");
   assert.equal(buttons.length, 1);
@@ -1633,10 +1651,10 @@ test("compare a specific drop: a rejected raw leader is never the answer; HOLD t
 
 test("compare a specific drop: a supported pair below a rejected higher raw net is the BEST VALID REPLACEMENT", () => {
   const header = answerHeader(dropView([supportedRow(), refutedRow()], bestValidAnswer()));
-  assert.match(header, /<p class="waiver-outcome"><strong>ADD<\/strong><\/p><p class="waiver-best-valid"><span class="waiver-kicker">BEST VALID REPLACEMENT:<\/span> <strong>Overall Guard<\/strong> <span class="waiver-verdict is-supported_add">SUPPORTED ADD<\/span><\/p>/);
+  assert.match(header, /<p class="waiver-outcome"><strong>ADD<\/strong><\/p><p class="waiver-best-valid"><span class="waiver-kicker">BEST MODEL-SUPPORTED REPLACEMENT \(comparison\):<\/span> <strong>Overall Guard<\/strong> <span class="waiver-verdict is-supported_add">SUPPORTED ADD<\/span><\/p>/);
   assert.match(header, /SUPPORTED ADD — ADD Overall Guard \/ DROP Bench Forward, net \+0\.41 roster-index points\./);
   assert.match(header, /HIGHEST RAW MODEL COMPARISON — not a recommendation<\/p><p><strong>Available Center<\/strong> <span class="waiver-verdict is-do_not_add">DO NOT ADD<\/span>/);
-  assert.ok(header.indexOf("BEST VALID REPLACEMENT") < header.indexOf("HIGHEST RAW MODEL COMPARISON"), "the valid answer comes first");
+  assert.ok(header.indexOf("BEST MODEL-SUPPORTED REPLACEMENT") < header.indexOf("HIGHEST RAW MODEL COMPARISON"), "the valid answer comes first");
   assert.doesNotMatch(header, /Top measured option/);
 });
 
@@ -1645,17 +1663,17 @@ test("compare a specific drop renders the backend answer verbatim: no browser ra
   const row = refutedRow();
   // I: the answer is the same whatever order the cards arrive in; the page looks players up by ID and never ranks.
   assert.equal(answerHeader(dropView([row, supported], bestValidAnswer())), answerHeader(dropView([supported, row], bestValidAnswer())));
-  const answer = source.slice(source.indexOf("export function SelectedDropAnswer"), source.indexOf("export function Replacements"));
+  const answer = source.slice(source.indexOf("function SelectedDropAnswerView"), source.indexOf("function ReplacementsView"));
   assert.ok(answer.length > 0);
   assert.doesNotMatch(answer, /\.sort\(|Math\.(max|min)\(|net_improvement|recommended_action/);
   // A supported card never becomes the answer on its own: without the backend answer nothing is named.
   for (const html of [dropView([supported, row], null), dropView([supported, row], { ...bestValidAnswer(), drop_player_id: 2 })]) {
     assert.match(html, /<p class="notice notice-error" role="alert">The selected-drop answer is missing from this response; no replacement is named\.<\/p>/);
-    assert.doesNotMatch(answerHeader(html), /waiver-outcome|BEST VALID REPLACEMENT|HIGHEST RAW MODEL COMPARISON/);
+    assert.doesNotMatch(answerHeader(html), /waiver-outcome|BEST MODEL-SUPPORTED REPLACEMENT|HIGHEST RAW MODEL COMPARISON/);
   }
   const notSupported = dropView([{ ...supported, verdict: "WATCH_ONLY" }, row], bestValidAnswer());
   assert.match(notSupported, /role="alert">The selected-drop answer was withheld: its best valid replacement is not a SUPPORTED ADD card in this response\.<\/p>/);
-  assert.doesNotMatch(answerHeader(notSupported), /BEST VALID REPLACEMENT/);
+  assert.doesNotMatch(answerHeader(notSupported), /BEST MODEL-SUPPORTED REPLACEMENT/);
 });
 
 test("a featured supported card whose backend verdict is not SUPPORTED ADD fails closed", () => {
@@ -1680,6 +1698,18 @@ test("roster drop labels say whether a supported, watch-only or no replacement e
     assert.ok(html.includes(`<span class="waiver-roster-evidence">${text}<br/>`), text);
   }
   assert.doesNotMatch(html, /waiver-roster-evidence">unavailable</, "no bare 'unavailable' roster label");
+});
+
+test("Guardian r1 MAJOR-1: gated / non-CLEAR roster labels never say 'Supported replacement exists'", () => {
+  const players = [candidate(70, "Gated Player", null, { ...MANAGER, roster_decision: "hypothetical_replacement", model_roster_decision: "review_replacement" }),
+    candidate(71, "Ungated Player", null, { ...MANAGER, roster_decision: "review_replacement" })];
+  const HYPO = "Model-supported replacement; Yahoo transaction eligibility is not verified";
+  for (const transaction_eligibility of [{ ...CLEAR_ELIGIBILITY, state: "YAHOO_CHECK_REQUIRED" }, undefined]) {
+    const html = render(load().CompareDropSection, { board: { ...board(null), transaction_eligibility, roster: players, roster_capacity: capacity("ADD_DROP") },
+      selectedDropId: null, onSelect() {}, replacementBoard: null, loading: false, error: "", onAnalyze() {} });
+    assert.doesNotMatch(html, /Supported replacement exists/);
+    assert.equal(html.split(`<span class="waiver-roster-evidence">${HYPO}<br/>`).length - 1, 2);
+  }
 });
 
 test("the best move lists every backend tradeoff, including a fragile window edge and drop permanence", () => {

@@ -1,6 +1,7 @@
 """Read-only loading and assembly for the daily lineup plan and the conditional 14-day plan."""
 
 import asyncio
+import copy
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -9,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.lineup.contracts import (
@@ -16,20 +18,41 @@ from app.features.lineup.contracts import (
     PLAN_WINDOW_DAYS,
     BenchedOpportunity,
     LineupAssignment as ContractAssignment,
+    LineupContextResponse,
+    LineupGame,
     LineupPlanDay,
     LineupPlanResponse,
     LineupPlanSummary,
     LineupResponse,
+    LineupScenarioBatchResponse,
+    LineupScenarioDay,
+    LineupScenarioPairResult,
+    LineupScenarioResponse,
+    LineupScenarioTotals,
+    HistoricalRateEstimate,
+    ACTIVATION_TIMING_NOT_VERIFIED,
+    CONFIRMED_START_BLOCKING_STATUSES,
+    ActivationDropGate,
+    ActivationHistoricalRateEstimate,
+    LineupActivationDay,
+    LineupActivationResult,
+    LineupActivationScenario,
+    LineupActivationTotals,
+    LineupIlState,
     OpenStartingSlot,
+    SCENARIO_BATCH_MAX_PAIRS,
+    ScenarioPairError,
+    scenario_window_label,
     ScheduleCompletenessSummary,
     SuggestedChange,
 )
 from app.features.lineup.optimizer import LineupPlayer, OptimizationResult, optimize_lineup
-from app.features.nba.models import NbaGame, PlayerSchedule
-from app.features.players.models import PlayerIdentity, RosterEntry
+from app.features.leagues.models import League, Team
+from app.features.nba.models import NbaGame, NbaTeam, PlayerSchedule
+from app.features.players.models import FantasyTeam, LeaguePlayer, PlayerIdentity, RosterEntry
 from app.features.waivers.capacity import INJURY_SLOTS, eligible_positions_from_payload, player_positions
 from app.features.waivers.contracts import RESOLVED_IDENTITY_STATES
-from app.features.waivers.service import load_context
+from app.features.waivers.service import load_context, window_end_date
 from app.services.nba.game_eligibility import counts_for_fantasy_regular_season
 from app.services.nba.game_status import GameStatusEvidence, classify_game_status
 from app.services.nba.schedule_completeness import (
@@ -40,6 +63,9 @@ from app.services.nba.schedule_completeness import (
 )
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
+EASTERN = ZoneInfo("America/New_York")
+# V2.2: a today row imported before the Pacific date is accepted only this close to its tip-off.
+TODAY_TIPOFF_MAX_IMPORT_LEAD = timedelta(hours=36)
 PLAN_LIMITATIONS = [
     "This is a conditional, read-only plan from the currently persisted roster; it is not saved to Yahoo.",
     "Yahoo lineup-lock, game-time lock, and date-specific eligibility semantics are not verified.",
@@ -62,8 +88,11 @@ PLAN_WINDOW_LIMITATIONS = [
     "trades and IL returns are not modeled.",
     "Yahoo matchup-week boundaries are not inferred from this 14-day window, and daily values are not summed "
     "into a weekly or 14-day points prediction.",
-    "Only a today schedule row imported before the Pacific date is marked stale; later dates rely on the "
-    "persisted import and can change before game day.",
+    "A today schedule row imported before the Pacific date counts only when its persisted tip-off instant is "
+    "timezone-aware, still in the future, on the row's Eastern and Pacific dates, matches the status text time "
+    "and is at most 36 hours after the import; it is labeled not refreshed since the import (postponements or "
+    "reschedules after import are not detected). Any other such row stays unknown, never zero. Later dates rely "
+    "on the persisted import and can change before game day.",
     "NBA game_date is the Eastern date; it matched the Pacific tip-off date for every persisted 2026-27 "
     "regular-season game, which is not a guarantee for future imports.",
 ]
@@ -82,6 +111,14 @@ class ScheduleRow:
     postponed_status: Any
     game_status_text: str | None
     game_record_date: date | None
+    # Display-only game context (additive); never used by classification or optimization.
+    player_team_id: str | None = None
+    home_team_id: str | None = None
+    away_team_id: str | None = None
+    home_team_abbreviation: str | None = None
+    away_team_abbreviation: str | None = None
+    # V2.2: persisted nba_games.source_payload["gameDateTimeUTC"]; read only by the today tip-off refinement.
+    game_datetime_utc: Any = None
 
 
 @dataclass
@@ -94,6 +131,10 @@ class DateScheduleEvidence:
     # Slice 4: players whose date schedule agrees with a complete team schedule and verified current team.
     verified_ids: set[int] = field(default_factory=set)
     completeness_notes: list[str] = field(default_factory=list)
+    # Display-only persisted game context per player; never read by classification or optimization.
+    player_games: dict[int, list[LineupGame]] = field(default_factory=dict)
+    # V2.2: per-player qualifying note for a today game accepted from a pre-date import (future tip-off).
+    player_notes: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -351,6 +392,30 @@ def _assemble_plan(
         )
     if not getattr(context, "slots", []):
         raise HTTPException(409, "Persisted Yahoo starting-slot configuration is unavailable or invalid.")
+    # V2.2: the shared Yahoo transaction eligibility and slot-coverage date (read-only; never changes assignments).
+    transaction_eligibility = getattr(capacity, "transaction_eligibility", None) if capacity else None
+    if transaction_eligibility is not None and transaction_eligibility.state != "CLEAR":
+        uncertainty.append(
+            f"Yahoo transaction eligibility: {transaction_eligibility.state} — "
+            + ("; ".join(transaction_eligibility.reasons[:2]) or "roster evidence needs a Yahoo check.")
+        )
+    slot_assignment_as_of = getattr(capacity, "assignment_as_of", None) if capacity else None
+    if not isinstance(slot_assignment_as_of, date):
+        slot_assignment_as_of = None
+    if slot_assignment_as_of is not None and slot_assignment_as_of < fantasy_date(now):
+        uncertainty.append(
+            f"Persisted slot assignments describe {slot_assignment_as_of.isoformat()}; lineup or IL changes made in "
+            "Yahoo after that date are not reflected."
+        )
+    il_states = [
+        LineupIlState(
+            player_id=int(row.player_id),
+            player_name=getattr(row, "player_name", None) or getattr(players.get(row.player_id), "player_name", None),
+            roster_slot=row.roster_slot,
+            il_state=row.il_state,
+        )
+        for row in assignments if getattr(row, "il_state", None)
+    ]
 
     blockers = []
     blockers.extend(unresolved_identity_reasons)
@@ -399,6 +464,9 @@ def _assemble_plan(
         uncertainty=sorted(set(uncertainty)),
         blockers=blockers,
         limitations=list(PLAN_LIMITATIONS),
+        transaction_eligibility=transaction_eligibility,
+        il_states=il_states,
+        slot_assignment_as_of=slot_assignment_as_of,
     )
     return response, result
 
@@ -480,6 +548,8 @@ async def load_schedule_rows(
     ids = sorted(set(nba_ids))
     if not ids:
         return []
+    home_team = aliased(NbaTeam)
+    away_team = aliased(NbaTeam)
     rows = (await session.execute(
         select(
             PlayerSchedule.nba_player_id,
@@ -491,8 +561,16 @@ async def load_schedule_rows(
             NbaGame.source_payload["postponedStatus"],
             NbaGame.game_status,
             NbaGame.game_date,
+            PlayerSchedule.team_id,
+            NbaGame.home_team_id,
+            NbaGame.away_team_id,
+            home_team.abbreviation,
+            away_team.abbreviation,
+            NbaGame.source_payload["gameDateTimeUTC"],
         )
         .join(NbaGame, NbaGame.game_id == PlayerSchedule.game_id)
+        .outerjoin(home_team, home_team.nba_team_id == NbaGame.home_team_id)
+        .outerjoin(away_team, away_team.nba_team_id == NbaGame.away_team_id)
         .where(
             PlayerSchedule.nba_player_id.in_(ids),
             PlayerSchedule.season == season,
@@ -501,6 +579,50 @@ async def load_schedule_rows(
         )
     )).all()
     return [ScheduleRow(*row) for row in rows]
+
+
+def game_context(row: ScheduleRow) -> LineupGame:
+    """Display-only game context from one persisted row; opponent only when the player's team matches a side."""
+    player_team = row.player_team_id
+    home_away = None
+    opponent = None
+    if player_team is not None and player_team == row.home_team_id and player_team != row.away_team_id:
+        home_away, opponent = "HOME", row.away_team_abbreviation
+    elif player_team is not None and player_team == row.away_team_id and player_team != row.home_team_id:
+        home_away, opponent = "AWAY", row.home_team_abbreviation
+    return LineupGame(
+        game_id=row.game_id,
+        game_date=row.game_date,
+        home_team=row.home_team_abbreviation,
+        away_team=row.away_team_abbreviation,
+        opponent=opponent,
+        home_away=home_away,
+        status_label=row.game_status_text,
+        tip_off_utc=_tipoff_instant(row.game_datetime_utc),
+    )
+
+
+def date_game_context(
+    rows: Iterable[ScheduleRow],
+    *,
+    dates: list[date],
+    nba_id_to_internal: dict[str, int],
+    schedule_collision_ids: set[int],
+) -> dict[date, dict[int, list[LineupGame]]]:
+    """Per-date persisted regular-season games per roster player, for display only (sorted by game ID)."""
+    window = set(dates)
+    games: dict[date, dict[int, dict[str, LineupGame]]] = defaultdict(lambda: defaultdict(dict))
+    for row in rows:
+        if row.game_date not in window or row.nba_player_id not in nba_id_to_internal:
+            continue
+        internal_id = nba_id_to_internal[row.nba_player_id]
+        if internal_id in schedule_collision_ids or not counts_for_fantasy_regular_season(row.game_id):
+            continue
+        games[row.game_date][internal_id].setdefault(row.game_id, game_context(row))
+    return {
+        day: {internal_id: [by_id[key] for key in sorted(by_id)] for internal_id, by_id in players.items()}
+        for day, players in games.items()
+    }
 
 
 def schedule_row_status(row: ScheduleRow) -> GameStatusEvidence:
@@ -520,6 +642,59 @@ def schedule_row_status(row: ScheduleRow) -> GameStatusEvidence:
     return classify_game_status(row.status_code, row.game_status_text, row.postponed_status)
 
 
+def _tipoff_instant(value: Any) -> datetime | None:
+    """A persisted gameDateTimeUTC only when it is a string parsing to a timezone-aware instant; else None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        instant = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if instant.tzinfo is None or instant.utcoffset() is None:
+        return None
+    return instant.astimezone(timezone.utc)
+
+
+def _aware(instant: datetime) -> datetime:
+    return instant if instant.tzinfo is not None else instant.replace(tzinfo=timezone.utc)
+
+
+def _eastern_status_text(tip: datetime) -> str:
+    eastern = tip.astimezone(EASTERN)
+    hour = eastern.hour % 12 or 12
+    return f"{hour}:{eastern.minute:02d} {'am' if eastern.hour < 12 else 'pm'} ET"
+
+
+def _today_tipoff_accepted(row: ScheduleRow, today: date, now: datetime) -> bool:
+    """V2.2 DQ conditions for a today SCHEDULED row imported before the Pacific date; every failure is unknown."""
+    tip = _tipoff_instant(row.game_datetime_utc)
+    if tip is None or row.imported_at is None:
+        return False
+    imported = _aware(row.imported_at)
+    return (
+        _aware(now) < tip
+        and imported < tip
+        and tip - imported <= TODAY_TIPOFF_MAX_IMPORT_LEAD
+        and tip.astimezone(PACIFIC).date() == today
+        and tip.astimezone(EASTERN).date() == row.game_date
+        and (row.game_status_text or "").strip() == _eastern_status_text(tip)
+    )
+
+
+def _tipped_at_or_before_import(row: ScheduleRow) -> bool:
+    tip = _tipoff_instant(row.game_datetime_utc)
+    return tip is not None and row.imported_at is not None and tip <= _aware(row.imported_at)
+
+
+def _not_refreshed_note(name: Any, row: ScheduleRow) -> str:
+    imported = _aware(row.imported_at).astimezone(timezone.utc).isoformat() if row.imported_at else "unknown"
+    return (f"{name}: game status not refreshed since {imported}; postponements/reschedules after import "
+        "not detected.")
+
+
 def classify_date_schedules(
     rows: Iterable[ScheduleRow],
     *,
@@ -531,12 +706,17 @@ def classify_date_schedules(
     player_names: dict[int, str],
     manifest: TeamScheduleManifest | None = None,
     current_team_ids: dict[int, str] | None = None,
+    now: datetime | None = None,
 ) -> dict[date, DateScheduleEvidence]:
     """Turn batched rows into per-date (scheduled, completed) counts with fail-closed status handling.
 
     With a COMPLETE team-schedule manifest and a verified current team, a date whose player rows exactly match the
     team's games is verified, a team off-day without rows is a verified zero, and any disagreement is unknown.
     Without them the Slice 3 result is unchanged.
+
+    V2.2: with `now`, a today SCHEDULED row imported before the Pacific date counts only when
+    `_today_tipoff_accepted` holds (labeled not refreshed since the import); a same-date import at or after the
+    tip-off is unknown. Without `now` the previous stale handling is unchanged.
     """
     window = set(dates)
     row_game_ids: dict[date, dict[int, set[str]]] = defaultdict(lambda: defaultdict(set))
@@ -545,6 +725,7 @@ def classify_date_schedules(
     unknown_status: dict[date, set[int]] = defaultdict(set)
     stale: dict[date, set[int]] = defaultdict(set)
     status_notes: dict[date, set[str]] = defaultdict(set)
+    accepted_notes: dict[date, dict[int, str]] = defaultdict(dict)
     for row in rows:
         if row.game_date not in window or row.nba_player_id not in nba_id_to_internal:
             continue
@@ -565,6 +746,14 @@ def classify_date_schedules(
             completed[row.game_date][internal_id].add(row.game_id)
         elif status.state == "SCHEDULED":
             if row.game_date == today and _schedule_imported_before_la_date(row.imported_at, row.game_date):
+                if now is not None and _today_tipoff_accepted(row, today, now):
+                    scheduled[row.game_date][internal_id].add(row.game_id)
+                    accepted_notes[row.game_date].setdefault(
+                        internal_id, _not_refreshed_note(player_names.get(internal_id, internal_id), row))
+                else:
+                    stale[row.game_date].add(internal_id)
+            elif row.game_date == today and now is not None and _tipped_at_or_before_import(row):
+                # Status 1 persisted after the tip-off already passed: the status is outdated, so unknown.
                 stale[row.game_date].add(internal_id)
             else:
                 scheduled[row.game_date][internal_id].add(row.game_id)
@@ -579,6 +768,11 @@ def classify_date_schedules(
             stale_ids=set(stale[target_date]),
             game_status_uncertainty=sorted(status_notes[target_date]),
         )
+        # A player with any stale or unknown row on the date stays unknown; its acceptance note is dropped.
+        day.player_notes = {internal_id: note for internal_id, note in sorted(accepted_notes[target_date].items())
+            if internal_id not in day.stale_ids and internal_id not in unknown_status[target_date]
+            and internal_id not in schedule_collision_ids}
+        day.completeness_notes.extend(day.player_notes.values())
         for internal_id in roster_ids:
             if internal_id in schedule_collision_ids:
                 continue
@@ -602,6 +796,7 @@ def classify_date_schedules(
                 unknown_status_ids=unknown_status[target_date],
                 row_game_ids=row_game_ids[target_date],
                 player_names=player_names,
+                now=now,
             )
         evidence[target_date] = day
     return evidence
@@ -619,9 +814,17 @@ def _verify_date_against_manifest(
     unknown_status_ids: set[int],
     row_game_ids: dict[int, set[str]],
     player_names: dict[int, str],
+    now: datetime | None = None,
 ) -> None:
-    """Mark agreeing player dates verified (a team off-day without rows is a verified zero); disagreement is unknown."""
+    """Mark agreeing player dates verified (a team off-day without rows is a verified zero); disagreement is unknown.
+
+    V2.2: with `now`, a today snapshot imported before the Pacific date is not blanket-skipped: a team without a
+    game that date is a verified zero labeled with the import time, and a team with games needs player rows that
+    passed the tip-off refinement (stale or unknown rows stay unknown, never zero)."""
     today_snapshot_stale = target_date == today and _schedule_imported_before_la_date(
+        manifest.snapshot_imported_at, target_date,
+    ) and now is None
+    early_snapshot = now is not None and target_date == today and _schedule_imported_before_la_date(
         manifest.snapshot_imported_at, target_date,
     )
     for internal_id in roster_ids:
@@ -644,6 +847,13 @@ def _verify_date_against_manifest(
             if not team_ids:
                 day.date_games[internal_id] = (0, 0)
                 day.verified_ids.add(internal_id)
+                if early_snapshot:
+                    imported = _aware(manifest.snapshot_imported_at).astimezone(timezone.utc).isoformat()
+                    note = (f"The complete NBA team schedule was imported before the Pacific date {target_date} "
+                        f"({imported}); zero-game days on that date are not refreshed since the import, so games "
+                        "added or rescheduled after it are not detected.")
+                    if note not in day.completeness_notes:
+                        day.completeness_notes.append(note)
             elif internal_id in day.date_games and day.date_games[internal_id][0] is not None:
                 day.verified_ids.add(internal_id)
             else:
@@ -666,20 +876,22 @@ def planning_window(today: date) -> list[date]:
     return [today + timedelta(days=offset) for offset in range(PLAN_WINDOW_DAYS)]
 
 
-async def _load_lineup_inputs(
-    session: AsyncSession,
-    league_key: str,
-    team_key: str,
-    today: date,
-) -> LineupInputs:
+async def _load_checked_context(session: AsyncSession, league_key: str, team_key: str) -> Any:
     context = await load_context(session, league_key, team_key, "this_week")
     if context.league.league_key != league_key:
         raise HTTPException(404, "Persisted Yahoo league was not found")
     if not context.slots:
         raise HTTPException(409, "Persisted Yahoo starting-slot configuration is unavailable or invalid.")
+    return context
 
-    # One roster/identity query; schedule rows are read separately in one batch. No per-player lookups.
-    identity_rows = (await session.execute(
+
+async def _load_roster_identity_rows(
+    session: AsyncSession, league_key: str, team_key: str, context: Any,
+) -> list[tuple]:
+    """One roster/identity query; schedule rows are read separately in one batch. No per-player lookups."""
+    if not context.roster_ids:
+        return []
+    return list((await session.execute(
         select(
             RosterEntry.player_identity_id,
             PlayerIdentity.nba_player_id,
@@ -691,7 +903,12 @@ async def _load_lineup_inputs(
             RosterEntry.team_key == team_key,
             RosterEntry.player_identity_id.in_(context.roster_ids),
         )
-    )).all() if context.roster_ids else []
+    )).all())
+
+
+def _derive_lineup_inputs(context: Any, identity_rows: Iterable[tuple], season: str) -> LineupInputs:
+    """Pure: identity mapping, NBA-ID collision detection and eligibility for exactly the given roster's rows."""
+    identity_rows = list(identity_rows)
     resolved_identity_rows = []
     for row in identity_rows:
         internal_id, nba_id, _payload = row
@@ -729,24 +946,35 @@ async def _load_lineup_inputs(
         nba_id_to_internal=nba_id_to_internal,
         schedule_collision_ids=schedule_collision_ids,
         query_nba_ids=set(nba_id_to_internal) | collided_nba_ids,
-        season=_current_season(context.league.season, today),
+        season=season,
     )
 
 
-async def _load_date_evidence(
+async def _load_lineup_inputs(
     session: AsyncSession,
+    league_key: str,
+    team_key: str,
+    today: date,
+    *,
+    context: Any = None,
+) -> LineupInputs:
+    if context is None:
+        context = await _load_checked_context(session, league_key, team_key)
+    identity_rows = await _load_roster_identity_rows(session, league_key, team_key, context)
+    return _derive_lineup_inputs(context, identity_rows, _current_season(context.league.season, today))
+
+
+def _classify_evidence(
     inputs: LineupInputs,
+    rows: list[ScheduleRow],
     dates: list[date],
     today: date,
+    now: datetime | None = None,
 ) -> dict[date, DateScheduleEvidence]:
-    rows = (
-        await load_schedule_rows(session, inputs.query_nba_ids, inputs.season, dates[0], dates[-1])
-        if inputs.query_nba_ids else []
-    )
-    if inputs.query_nba_ids:
-        await _load_team_schedule_evidence(session, inputs)
-    return classify_date_schedules(
-        rows,
+    """Pure: the persisted schedule rows for exactly this roster's NBA IDs, classified per date."""
+    subset = [row for row in rows if row.nba_player_id in inputs.query_nba_ids]
+    evidence = classify_date_schedules(
+        subset,
         dates=dates,
         today=today,
         nba_id_to_internal=inputs.nba_id_to_internal,
@@ -758,13 +986,46 @@ async def _load_date_evidence(
         },
         manifest=inputs.manifest,
         current_team_ids=inputs.current_team_ids,
+        now=now,
     )
+    games_by_date = date_game_context(
+        subset,
+        dates=dates,
+        nba_id_to_internal=inputs.nba_id_to_internal,
+        schedule_collision_ids=inputs.schedule_collision_ids,
+    )
+    for target_date, day in evidence.items():
+        day.player_games = games_by_date.get(target_date, {})
+    return evidence
 
 
-async def _load_team_schedule_evidence(session: AsyncSession, inputs: LineupInputs) -> None:
-    """Two bounded SELECTs: the season's team-schedule manifest, then the roster's persisted NBA team assignments."""
-    manifest = await load_team_schedule_manifest(session, inputs.season)
-    assignments = await load_nba_team_assignments(session, inputs.nba_id_to_internal)
+async def _load_date_evidence(
+    session: AsyncSession,
+    inputs: LineupInputs,
+    dates: list[date],
+    today: date,
+    now: datetime | None = None,
+) -> dict[date, DateScheduleEvidence]:
+    rows = (
+        await load_schedule_rows(session, inputs.query_nba_ids, inputs.season, dates[0], dates[-1])
+        if inputs.query_nba_ids else []
+    )
+    if inputs.query_nba_ids:
+        await _load_team_schedule_evidence(session, inputs)
+    return _classify_evidence(inputs, rows, dates, today, now)
+
+
+async def _load_team_schedule(
+    session: AsyncSession, season: str, nba_ids: Iterable[str],
+) -> tuple[TeamScheduleManifest, dict[str, tuple]]:
+    """Two bounded SELECTs: the season's team-schedule manifest, then the persisted NBA team assignments."""
+    manifest = await load_team_schedule_manifest(session, season)
+    assignments = await load_nba_team_assignments(session, nba_ids)
+    return manifest, assignments
+
+
+def _apply_team_schedule(inputs: LineupInputs, manifest: TeamScheduleManifest, assignments: dict[str, tuple]) -> None:
+    """Pure: verified current teams and completeness counts for exactly this roster's identities."""
     current_team_ids: dict[int, str] = {}
     for nba_id, internal_id in inputs.nba_id_to_internal.items():
         if internal_id in inputs.schedule_collision_ids:
@@ -787,6 +1048,11 @@ async def _load_team_schedule_evidence(session: AsyncSession, inputs: LineupInpu
     )
 
 
+async def _load_team_schedule_evidence(session: AsyncSession, inputs: LineupInputs) -> None:
+    manifest, assignments = await _load_team_schedule(session, inputs.season, inputs.nba_id_to_internal)
+    _apply_team_schedule(inputs, manifest, assignments)
+
+
 def _assemble_date(
     inputs: LineupInputs,
     team_key: str,
@@ -795,7 +1061,7 @@ def _assemble_date(
     evidence: DateScheduleEvidence,
 ) -> tuple[LineupResponse, OptimizationResult]:
     """The single per-date path shared by the daily endpoint and every day of the 14-day plan."""
-    return _assemble_plan(
+    response, result = _assemble_plan(
         inputs.context,
         team_key=team_key,
         target_date=target_date,
@@ -810,6 +1076,29 @@ def _assemble_date(
         schedule_completeness=inputs.schedule_completeness,
         schedule_completeness_uncertainty=evidence.completeness_notes,
     )
+    _attach_game_context(response, inputs, evidence)
+    return response, result
+
+
+def _attach_game_context(response: LineupResponse, inputs: LineupInputs, evidence: DateScheduleEvidence) -> None:
+    """Add display-only persisted NBA team and game context after every decision has been made."""
+    players = getattr(inputs.context, "players", {})
+    for row in [*response.recommended_starters, *response.recommended_bench]:
+        try:
+            internal_id = int(row.player_id)
+        except ValueError:
+            continue
+        candidate = players.get(internal_id)
+        nba_team = getattr(candidate, "nba_team", None) if candidate is not None else None
+        row.nba_team = nba_team if isinstance(nba_team, str) and nba_team.strip() else None
+        row.games = [game.model_copy() for game in evidence.player_games.get(internal_id, [])]
+        if internal_id in evidence.player_notes and row.known_scheduled_games is not None:
+            row.schedule_note = evidence.player_notes[internal_id]
+        elif row.games and row.known_scheduled_games is None:
+            row.schedule_note = (
+                f"Team game listed, but the player's participation on this date is not established "
+                f"(schedule {row.schedule_state.lower()}); it is not counted as a start or as zero games."
+            )
 
 
 def _plan_one_day(
@@ -869,7 +1158,7 @@ async def get_lineup_analysis(
     today = fantasy_date(now)
     validate_analysis_date(target_date, today)
     inputs = await _load_lineup_inputs(session, league_key, team_key, today)
-    evidence = await _load_date_evidence(session, inputs, [target_date], today)
+    evidence = await _load_date_evidence(session, inputs, [target_date], today, now)
     return _assemble_date(inputs, team_key, target_date, now, evidence[target_date])[0]
 
 
@@ -886,7 +1175,7 @@ async def get_lineup_plan(
     today = fantasy_date(now)
     dates = planning_window(today)
     inputs = await _load_lineup_inputs(session, league_key, team_key, today)
-    evidence = await _load_date_evidence(session, inputs, dates, today)
+    evidence = await _load_date_evidence(session, inputs, dates, today, now)
     days: list[LineupPlanDay] = []
     for target_date in dates:
         # Each exact assignment runs off the event loop; cancellation lands between dates.
@@ -950,6 +1239,744 @@ async def get_lineup_plan(
         uncertainty=uncertainty,
         blockers=sorted({blocker for day in days for blocker in day.blockers}),
         limitations=[*PLAN_LIMITATIONS, *PLAN_WINDOW_LIMITATIONS],
+    )
+
+
+SCENARIO_ROSTERED_CLASSES = frozenset({"ROSTERED_BY_MANAGER", "ROSTERED_BY_OTHER_TEAM"})
+SCENARIO_LIMITATIONS = [
+    "ROLLING WINDOW of Pacific dates from today; Yahoo matchup-week boundaries are not inferred.",
+    "The scenario re-runs the existing per-date exact assignment with the roster minus the drop plus the add; "
+    "it does not decide whether Yahoo accepts the move, whether the player is available or whether the move is worth making (see the waiver engine).",
+    "The added player's free-agent or waiver state and claim timing are not verified; confirm in Yahoo.",
+    "The added player starts in no injury slot; the dropped player's slot (including IL) is simply vacated. "
+    "Future IL returns, further moves and acquisition limits are not modeled.",
+    "Usable starts count only known supported starts; INCOMPLETE dates make totals known-evidence counts.",
+    "The historical-rate estimate sums historical FP/G x known games for starters; it is not a projection.",
+]
+
+
+class _ScenarioContext:
+    """The loaded waiver context with a substituted roster; every other attribute is the original."""
+
+    def __init__(self, base: Any, roster_ids: list[int], roster_capacity: Any = None):
+        self._base = base
+        self.roster_ids = roster_ids
+        if roster_capacity is not None:
+            # V2.2 activate scenario: the capacity with the activated player moved out of the injury slot.
+            self.roster_capacity = roster_capacity
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
+
+SINGLE_DATE_LIMITATION = (
+    "SINGLE PACIFIC DATE; Yahoo matchup-week boundaries and transaction timing (add/drop effective date, "
+    "waiver period, game locks) are not verified."
+)
+
+
+def _scenario_limitations(window: str) -> list[str]:
+    if window in ("today", "tomorrow"):
+        return [SINGLE_DATE_LIMITATION, *SCENARIO_LIMITATIONS[1:]]
+    return SCENARIO_LIMITATIONS
+
+
+def scenario_dates(today: date, season_year: int, window: str) -> list[date]:
+    """Rolling Pacific dates from today through the waiver window end, clipped to the 14-day planning window.
+
+    `today` and `tomorrow` are one Pacific date each (today, today + 1); both lie inside the planning window.
+    """
+    if window == "today":
+        return [today]
+    if window == "tomorrow":
+        return [today + timedelta(days=1)]
+    end = window_end_date(today, season_year, window)  # type: ignore[arg-type]
+    return [day for day in planning_window(today) if day <= end]
+
+
+def validate_scenario_players(context: Any, add_id: int, drop_id: int) -> None:
+    if add_id == drop_id:
+        raise HTTPException(422, "add_player_id and drop_player_id must differ")
+    roster_ids = set(getattr(context, "roster_ids", []))
+    if drop_id not in roster_ids:
+        raise HTTPException(422, "drop_player_id is not on the configured team's persisted roster")
+    candidate = getattr(context, "players", {}).get(add_id)
+    if candidate is None:
+        raise HTTPException(404, "add_player_id is not a persisted player identity in this league")
+    if add_id in roster_ids or getattr(candidate, "availability_classification", None) in SCENARIO_ROSTERED_CLASSES:
+        raise HTTPException(422, "add_player_id is on a league roster in the persisted roster snapshot")
+
+
+async def _load_scenario_add_identities(
+    session: AsyncSession, league_key: str, add_ids: list[int],
+) -> list[tuple]:
+    """One SELECT for every added player: NBA ID and persisted Yahoo eligibility; conflicting rows give unknowns."""
+    rows = (await session.execute(
+        select(LeaguePlayer.player_identity_id, PlayerIdentity.nba_player_id, LeaguePlayer.source_payload)
+        .join(PlayerIdentity, PlayerIdentity.id == LeaguePlayer.player_identity_id)
+        .where(LeaguePlayer.league_key == league_key, LeaguePlayer.player_identity_id.in_(add_ids))
+    )).all()
+    grouped: dict[int, list[tuple]] = defaultdict(list)
+    for row in rows:
+        grouped[row[0]].append(row)
+    identities = []
+    for add_id in add_ids:
+        add_rows = grouped.get(add_id)
+        if not add_rows:
+            continue
+        nba_ids = {row[1] for row in add_rows}
+        positions = {eligible_positions_from_payload(row[2] or {}) for row in add_rows}
+        payload = (add_rows[0][2] or {}) if len(positions) == 1 else {}
+        identities.append((add_id, next(iter(nba_ids)) if len(nba_ids) == 1 else None, payload))
+    return identities
+
+
+def _scenario_inputs(
+    context: Any,
+    roster_rows: list[tuple],
+    add_rows: dict[int, tuple],
+    add_id: int,
+    drop_id: int,
+    season: str,
+) -> LineupInputs:
+    """Pure: inputs derived from exactly this pair's roster (roster - drop + add); other batch adds never enter."""
+    rows = [row for row in roster_rows if row[0] != drop_id]
+    if add_id in add_rows:
+        rows.append(add_rows[add_id])
+    return _derive_lineup_inputs(
+        _ScenarioContext(context, _scenario_roster(context.roster_ids, add_id, drop_id)), rows, season,
+    )
+
+
+def _scenario_roster(roster_ids: Iterable[int], add_id: int, drop_id: int) -> list[int]:
+    return [pid for pid in roster_ids if pid != drop_id] + [add_id]
+
+
+def _value_evidence_reasons(target_date: date, side: str, plan: LineupPlanDay) -> list[str]:
+    """The scenario value-complete rule (shared by the pair and activation estimates): one reason per failing plan."""
+    if plan.optimization_status == "INCOMPLETE":
+        return [f"{target_date} {side}: INCOMPLETE evidence (schedule, eligibility, status or identity)."]
+    if not plan.value_complete or plan.known_value_total is None:
+        return [f"{target_date} {side}: historical value is incomplete for a relevant player."]
+    return []
+
+
+def _starter_value_term(plan: LineupPlanDay, player_key: str) -> float | None:
+    """One starter's own term of the existing known_value_total (historical value x known playable games);
+    0.0 when he does not start, None when that term is not known."""
+    row = next((row for row in plan.recommended_starters if row.player_id == player_key), None)
+    if row is None:
+        return 0.0
+    if row.model_production_value is None or row.known_scheduled_games is None:
+        return None
+    return float(row.model_production_value) * row.known_scheduled_games
+
+
+def assemble_scenario(
+    inputs: LineupInputs,
+    *,
+    team_key: str,
+    add_id: int,
+    drop_id: int,
+    window: str,
+    dates: list[date],
+    now: datetime,
+    baseline_evidence: dict[date, DateScheduleEvidence],
+    scenario_evidence: dict[date, DateScheduleEvidence],
+    scenario_inputs: LineupInputs | None = None,
+) -> LineupScenarioResponse:
+    """Pure: each date through the existing `_plan_one_day` for the current roster and for roster - drop + add.
+    `scenario_inputs` (identity, collisions, team verification derived from roster - drop + add only) is supplied
+    by the service; when omitted the baseline identity inputs are reused (pure unit tests)."""
+    context = inputs.context
+    if scenario_inputs is None:
+        scenario_inputs = LineupInputs(
+            context=_ScenarioContext(context, _scenario_roster(context.roster_ids, add_id, drop_id)),
+            eligible_positions=inputs.eligible_positions,
+            nba_id_to_internal=inputs.nba_id_to_internal,
+            schedule_collision_ids=inputs.schedule_collision_ids,
+            query_nba_ids=inputs.query_nba_ids,
+            season=inputs.season,
+            manifest=inputs.manifest,
+            current_team_ids=inputs.current_team_ids,
+            schedule_completeness=inputs.schedule_completeness,
+        )
+    add_key, drop_key = str(add_id), str(drop_id)
+    days: list[LineupScenarioDay] = []
+    uncertainty: set[str] = set()
+    blockers: set[str] = set()
+    estimate_reasons: list[str] = []
+    for target_date in dates:
+        base = _plan_one_day(inputs, team_key, target_date, now, baseline_evidence[target_date])
+        alt = _plan_one_day(scenario_inputs, team_key, target_date, now, scenario_evidence[target_date])
+        uncertainty.update(alt.uncertainty)
+        uncertainty.update(base.uncertainty)
+        blockers.update(alt.blockers)
+        blockers.update(base.blockers)
+        for side, plan in (("current roster", base), ("scenario roster", alt)):
+            estimate_reasons.extend(_value_evidence_reasons(target_date, side, plan))
+        days.append(LineupScenarioDay(
+            date=target_date,
+            baseline_usable_starts=base.known_playable_starts,
+            scenario_usable_starts=alt.known_playable_starts,
+            baseline_scheduled_games=base.known_scheduled_games,
+            scenario_scheduled_games=alt.known_scheduled_games,
+            baseline_open_slots=len(base.open_starting_slots),
+            scenario_open_slots=len(alt.open_starting_slots),
+            baseline_confirmed_open_slots=base.confirmed_open_slot_count,
+            scenario_confirmed_open_slots=alt.confirmed_open_slot_count,
+            baseline_unknown_schedule_players=base.players_with_unknown_schedule,
+            scenario_unknown_schedule_players=alt.players_with_unknown_schedule,
+            baseline_status=base.optimization_status,
+            scenario_status=alt.optimization_status,
+            baseline_value_complete=base.value_complete,
+            scenario_value_complete=alt.value_complete,
+            baseline_value_total=base.known_value_total,
+            scenario_value_total=alt.known_value_total,
+            add_starts=any(row.player_id == add_key for row in alt.recommended_starters),
+            drop_starts=any(row.player_id == drop_key for row in base.recommended_starters),
+        ))
+    incomplete_dates = [
+        day.date for day in days if "INCOMPLETE" in (day.baseline_status, day.scenario_status)
+    ]
+    baseline_starts = sum(day.baseline_usable_starts for day in days)
+    scenario_starts = sum(day.scenario_usable_starts for day in days)
+    baseline_games = sum(day.baseline_scheduled_games for day in days)
+    scenario_games = sum(day.scenario_scheduled_games for day in days)
+    totals = LineupScenarioTotals(
+        state="INCOMPLETE" if incomplete_dates else "COMPLETE",
+        baseline_usable_starts=baseline_starts,
+        scenario_usable_starts=scenario_starts,
+        usable_starts_delta=scenario_starts - baseline_starts,
+        baseline_scheduled_games=baseline_games,
+        scenario_scheduled_games=scenario_games,
+        scheduled_games_delta=scenario_games - baseline_games,
+        add_usable_starts=sum(day.add_starts for day in days),
+        drop_usable_starts=sum(day.drop_starts for day in days),
+        incomplete_dates=incomplete_dates,
+        reasons=(
+            [f"{len(incomplete_dates)} of {len(days)} dates are INCOMPLETE; totals count known evidence only."]
+            if incomplete_dates else []
+        ),
+    )
+    if estimate_reasons or not days:
+        estimate = HistoricalRateEstimate(
+            state="NOT_ESTIMABLE",
+            reasons=estimate_reasons or ["The window has no dates."],
+        )
+    else:
+        baseline_value = sum(float(day.baseline_value_total) for day in days)  # type: ignore[arg-type]
+        scenario_value = sum(float(day.scenario_value_total) for day in days)  # type: ignore[arg-type]
+        estimate = HistoricalRateEstimate(
+            state="AVAILABLE",
+            baseline=round(baseline_value, 2),
+            scenario=round(scenario_value, 2),
+            delta=round(scenario_value - baseline_value, 2),
+        )
+    players = getattr(context, "players", {})
+    add_candidate = players.get(add_id)
+    drop_candidate = players.get(drop_id)
+    return LineupScenarioResponse(
+        league_key=context.league.league_key,
+        team_key=team_key,
+        generated_at=now,
+        label=scenario_window_label(window),
+        add_player_id=add_id,
+        add_player_name=getattr(add_candidate, "player_name", str(add_id)),
+        add_availability_classification=getattr(add_candidate, "availability_classification", None),
+        drop_player_id=drop_id,
+        drop_player_name=getattr(drop_candidate, "player_name", str(drop_id)),
+        window=window,  # type: ignore[arg-type]
+        window_start=dates[0],
+        window_end=dates[-1],
+        days=days,
+        totals=totals,
+        historical_rate_estimate=estimate,
+        uncertainty=sorted(uncertainty),
+        blockers=sorted(blockers),
+        limitations=[*_scenario_limitations(window), *PLAN_LIMITATIONS],
+    )
+
+
+# --- V2.2 B4: hypothetical IL activation -------------------------------------------------------------------------
+ACTIVATION_LIMITATIONS = [
+    "ACTIVATION TIMING NOT VERIFIED: when Yahoo allows the player to leave the injury slot, and whether a drop is "
+    "processed first, are not verified; confirm in Yahoo. Nothing is executed.",
+    "The scenario re-runs the existing per-date exact assignment with the activated player on the bench (and the "
+    "drop removed); the activated player's current Yahoo designation is assumed to hold on every date.",
+    "A conditional start means the optimizer starts the activated player if he plays; a confirmed start also needs "
+    "no current D, Q, GTD, O or unknown designation. Usable starts include conditional (uncertain-status) starts; "
+    "they are labelled conditional and never counted as confirmed.",
+    "The permanent-drop gate is the existing Phase 9 check in Rest of Week (no new math); it is not evaluated when "
+    "the waiver comparison is unavailable.",
+    "HISTORICAL-RATE SCENARIO ESTIMATE: the pair scenario's per-date known_value_total and value-complete rules. "
+    "The confirmed figure (and the headline delta) excludes the activated player's conditional starts; the "
+    "conditional figure includes them (GAME STATUS UNCERTAIN). The confirmed figure does not refill the slot he "
+    "would leave empty, so it is conservative. Historical rate, not a projection.",
+]
+ACTIVATION_UNCONFIRMED_STATES = frozenset({"UNKNOWN", "UNCERTAIN", "EXCLUDED"})
+
+
+def _injury_slot_ids(context: Any) -> set[int]:
+    capacity = getattr(context, "roster_capacity", None)
+    return {
+        row.player_id for row in (getattr(capacity, "assignments", []) if capacity else [])
+        if getattr(row, "slot_kind", None) == "injury" or (getattr(row, "roster_slot", None) or "").upper() in INJURY_SLOTS
+    }
+
+
+class ActivationError(HTTPException):
+    """D-05: a 422 activation validation error with a typed `code` (NOT_ON_ROSTER, INVALID_DROP, NOT_IN_INJURY_SLOT,
+    CAPACITY_UNDETERMINED, DROP_REQUIRED, DROP_NOT_ALLOWED) so every surface can render a clear typed state."""
+
+    def __init__(self, code: str, detail: str):
+        super().__init__(422, detail)
+        self.code = code
+
+
+def validate_activation(context: Any, activate_id: int, drop_id: int | None) -> None:
+    """422 unless the activation is well formed: the activated player is in an injury slot, capacity is determined,
+    and a drop is given exactly when every non-injury spot is full (never the activated or another IL player)."""
+    roster_ids = set(getattr(context, "roster_ids", []))
+    injury_ids = _injury_slot_ids(context)
+    if activate_id not in roster_ids:
+        raise ActivationError("NOT_ON_ROSTER", "activate player is not on the configured team's persisted roster")
+    if drop_id is not None and drop_id == activate_id:
+        raise ActivationError("INVALID_DROP", "The activated player is never the drop")
+    if activate_id not in injury_ids:
+        raise ActivationError("NOT_IN_INJURY_SLOT", "activate player is not in an injury slot in the persisted roster")
+    capacity = getattr(context, "roster_capacity", None)
+    open_spots = getattr(capacity, "open_roster_spots", None) if capacity else None
+    if open_spots is None:
+        raise ActivationError("CAPACITY_UNDETERMINED", "Roster capacity is undetermined; an activation cannot be evaluated")
+    if drop_id is not None and drop_id not in roster_ids:
+        raise ActivationError("INVALID_DROP", "drop player is not on the configured team's persisted roster")
+    if drop_id is not None and drop_id in injury_ids:
+        raise ActivationError("INVALID_DROP", "drop player occupies an injury slot; dropping that player does not free "
+            "a non-injury roster spot")
+    if open_spots <= 0 and drop_id is None:
+        raise ActivationError("DROP_REQUIRED", "Every non-injury roster spot is full; activating this player requires a drop")
+    if open_spots > 0 and drop_id is not None:
+        raise ActivationError("DROP_NOT_ALLOWED",
+            f"{open_spots} open non-injury roster spot(s) exist; an activation needs no drop")
+
+
+class _ActivatedCapacity:
+    """The base capacity with the activated player's assignment moved to the bench; everything else delegates."""
+
+    def __init__(self, base: Any, activate_id: int):
+        self._base = base
+        rows = []
+        for row in getattr(base, "assignments", []):
+            if row.player_id == activate_id:
+                row = copy.copy(row)
+                row.roster_slot, row.slot_kind = "BN", "bench"
+                if hasattr(row, "il_state"):
+                    row.il_state = None
+            rows.append(row)
+        self.assignments = rows
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
+
+
+def _activation_context(context: Any, activate_id: int, drop_id: int | None) -> _ScenarioContext:
+    roster = [pid for pid in context.roster_ids if pid != drop_id]
+    return _ScenarioContext(context, roster, _ActivatedCapacity(context.roster_capacity, activate_id))
+
+
+def activation_drop_gate(ctx: Any, activate_id: int, drop_id: int | None) -> ActivationDropGate:
+    """The existing Phase 9 permanent-drop gate for (activated player, drop); no new math."""
+    from app.features.waivers.explanation import permanent_drop_blocked
+    from app.features.waivers.service import Context as WaiverContext, compare
+
+    if drop_id is None:
+        return ActivationDropGate(state="NOT_APPLICABLE", detail="No drop: an open non-injury spot is used.")
+    if not isinstance(ctx, WaiverContext) or activate_id not in getattr(ctx, "players", {}):
+        return ActivationDropGate(state="NOT_EVALUATED", detail="The waiver comparison context is unavailable.")
+    try:
+        option = compare(ctx, ctx.players[activate_id].model_copy(update={"eligible": True}), drop_id)
+    except HTTPException as error:
+        return ActivationDropGate(state="NOT_EVALUATED", detail=str(error.detail))
+    if option.net_improvement is None:
+        return ActivationDropGate(state="NOT_EVALUATED", detail=next(iter(option.reasons), "Comparison unavailable."))
+    blocked = permanent_drop_blocked(option.explanation)
+    check = option.explanation.permanent_drop if option.explanation is not None else None
+    if blocked is not None:
+        return ActivationDropGate(state="BLOCKED", detail=blocked.detail, check=blocked.detail,
+            net_improvement=option.net_improvement)
+    if check is not None:
+        return ActivationDropGate(state="PASSED", detail=check.detail, check=check.detail,
+            net_improvement=option.net_improvement)
+    return ActivationDropGate(state="NOT_APPLICABLE", net_improvement=option.net_improvement,
+        detail="The Phase 9 permanent-drop check applies only to a positive schedule-led pair in a weekly window.")
+
+
+def assemble_activation_scenario(
+    inputs: LineupInputs,
+    *,
+    team_key: str,
+    activate_id: int,
+    drop_id: int | None,
+    window: str,
+    dates: list[date],
+    now: datetime,
+    baseline_evidence: dict[date, DateScheduleEvidence],
+    scenario_evidence: dict[date, DateScheduleEvidence],
+    scenario_inputs: LineupInputs | None = None,
+    drop_gate: ActivationDropGate | None = None,
+) -> LineupActivationScenario:
+    """Pure: each date through `_plan_one_day` for the current roster and for the roster with the activated player
+    on the bench (minus the drop)."""
+    context = inputs.context
+    if scenario_inputs is None:
+        scenario_inputs = LineupInputs(
+            context=_activation_context(context, activate_id, drop_id),
+            eligible_positions=inputs.eligible_positions,
+            nba_id_to_internal=inputs.nba_id_to_internal,
+            schedule_collision_ids=inputs.schedule_collision_ids,
+            query_nba_ids=inputs.query_nba_ids,
+            season=inputs.season,
+            manifest=inputs.manifest,
+            current_team_ids=inputs.current_team_ids,
+            schedule_completeness=inputs.schedule_completeness,
+        )
+    players = getattr(context, "players", {})
+    activated = players.get(activate_id)
+    yahoo_status = getattr(activated, "yahoo_status", None)
+    status_state = getattr(activated, "decision_status_state", None)
+    confirmable = ((yahoo_status or "").upper() not in CONFIRMED_START_BLOCKING_STATUSES
+        and status_state not in ACTIVATION_UNCONFIRMED_STATES)
+    activate_key = str(activate_id)
+    drop_key = str(drop_id) if drop_id is not None else None
+    days: list[LineupActivationDay] = []
+    uncertainty: set[str] = set()
+    estimate_reasons: list[str] = []
+    for target_date in dates:
+        base = _plan_one_day(inputs, team_key, target_date, now, baseline_evidence[target_date])
+        alt = _plan_one_day(scenario_inputs, team_key, target_date, now, scenario_evidence[target_date])
+        uncertainty.update(base.uncertainty)
+        uncertainty.update(alt.uncertainty)
+        for side, plan in (("current roster", base), ("activation roster", alt)):
+            estimate_reasons.extend(_value_evidence_reasons(target_date, side, plan))
+        activated_value = _starter_value_term(alt, activate_key)
+        if activated_value is None:
+            estimate_reasons.append(f"{target_date} activation roster: the activated player's historical value "
+                "term is unknown.")
+        base_starters = [row.player_id for row in base.recommended_starters]
+        alt_starters = {row.player_id for row in alt.recommended_starters}
+        conditional = activate_key in alt_starters
+        days.append(LineupActivationDay(
+            date=target_date,
+            baseline_usable_starts=base.known_playable_starts,
+            scenario_usable_starts=alt.known_playable_starts,
+            baseline_status=base.optimization_status,
+            scenario_status=alt.optimization_status,
+            activated_conditional_start=conditional,
+            activated_confirmed_start=conditional and confirmable,
+            benched_starters=sorted(int(pid) for pid in base_starters
+                if pid not in alt_starters and pid != drop_key and pid.isdigit()),
+            drop_started_baseline=drop_key is not None and drop_key in base_starters,
+            baseline_value_total=base.known_value_total,
+            scenario_value_total=alt.known_value_total,
+            activated_value=activated_value,
+        ))
+    incomplete = [day.date for day in days if "INCOMPLETE" in (day.baseline_status, day.scenario_status)]
+    baseline_starts = sum(day.baseline_usable_starts for day in days)
+    scenario_starts = sum(day.scenario_usable_starts for day in days)
+    reasons = [f"{len(incomplete)} of {len(days)} dates are INCOMPLETE; totals count known evidence only."] if incomplete else []
+    if not confirmable:
+        reasons.append(f"Current designation {yahoo_status or status_state or 'unknown'}: starts are conditional on "
+            "playing; none is confirmed.")
+    totals = LineupActivationTotals(
+        state="INCOMPLETE" if incomplete else "COMPLETE",
+        conditional_starts=sum(day.activated_conditional_start for day in days),
+        confirmed_starts=sum(day.activated_confirmed_start for day in days),
+        baseline_usable_starts=baseline_starts,
+        scenario_usable_starts=scenario_starts,
+        usable_starts_delta=scenario_starts - baseline_starts,
+        benched_starter_dates=sum(bool(day.benched_starters) for day in days),
+        incomplete_dates=incomplete,
+        reasons=reasons,
+    )
+    if drop_gate is None:
+        drop_gate = activation_drop_gate(context, activate_id, drop_id)
+    status_label = None if confirmable else (
+        f"GAME STATUS UNCERTAIN ({(yahoo_status or status_state or 'UNKNOWN').upper()})"
+    )
+    if estimate_reasons or not days:
+        estimate = ActivationHistoricalRateEstimate(
+            state="NOT_ESTIMABLE", status_label=status_label,
+            reasons=list(dict.fromkeys(estimate_reasons)) or ["The window has no dates."],
+        )
+    else:
+        baseline_value = sum(float(day.baseline_value_total) for day in days)  # type: ignore[arg-type]
+        conditional_value = sum(float(day.scenario_value_total) for day in days)  # type: ignore[arg-type]
+        uncertain_value = sum(float(day.activated_value) for day in days  # type: ignore[arg-type]
+            if day.activated_conditional_start and not day.activated_confirmed_start)
+        confirmed_value = conditional_value - uncertain_value
+        estimate = ActivationHistoricalRateEstimate(
+            state="AVAILABLE",
+            baseline=round(baseline_value, 2),
+            confirmed_estimate=round(confirmed_value, 2),
+            conditional_estimate=round(conditional_value, 2),
+            confirmed_delta=round(confirmed_value - baseline_value, 2),
+            conditional_delta=round(conditional_value - baseline_value, 2),
+            delta=round(confirmed_value - baseline_value, 2),
+            activated_conditional_value=round(uncertain_value, 2),
+            status_label=status_label,
+        )
+    dropped = players.get(drop_id) if drop_id is not None else None
+    return LineupActivationScenario(
+        team_key=team_key,
+        generated_at=now,
+        activate_player_id=activate_id,
+        activate_player_name=getattr(activated, "player_name", str(activate_id)),
+        activate_yahoo_status=yahoo_status,
+        activate_status_state=status_state,
+        drop_player_id=drop_id,
+        drop_player_name=getattr(dropped, "player_name", None) if drop_id is not None else None,
+        requires_drop=drop_id is not None,
+        activation_timing=ACTIVATION_TIMING_NOT_VERIFIED,
+        window=window,  # type: ignore[arg-type]
+        window_start=dates[0],
+        window_end=dates[-1],
+        label=scenario_window_label(window),
+        days=days,
+        totals=totals,
+        historical_rate_estimate=estimate,
+        permanent_drop_gate=drop_gate,
+        uncertainty=sorted(uncertainty),
+        limitations=[*ACTIVATION_LIMITATIONS, *_scenario_limitations(window)[:1], *PLAN_LIMITATIONS],
+    )
+
+
+def parse_scenario_pairs(pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if not pairs:
+        raise HTTPException(422, "At least one ADD:DROP pair is required")
+    if len(pairs) > SCENARIO_BATCH_MAX_PAIRS:
+        raise HTTPException(422, f"At most {SCENARIO_BATCH_MAX_PAIRS} ADD:DROP pairs are accepted per request")
+    if len(set(pairs)) != len(pairs):
+        raise HTTPException(422, "Duplicate ADD:DROP pairs are rejected; list each pair once")
+    return [(int(add_id), int(drop_id)) for add_id, drop_id in pairs]
+
+
+def parse_scenario_activations(activations: list[tuple[int, int | None]]) -> list[tuple[int, int | None]]:
+    if not activations:
+        raise HTTPException(422, "At least one activation is required")
+    # MINOR-7: identical (activate, drop) requests are de-duplicated in order instead of rejected.
+    unique = list(dict.fromkeys((int(a), int(d) if d is not None else None) for a, d in activations))
+    if len(unique) > SCENARIO_BATCH_MAX_PAIRS:
+        raise HTTPException(422, f"At most {SCENARIO_BATCH_MAX_PAIRS} activations are accepted")
+    return unique
+
+
+async def get_lineup_scenarios(
+    session: AsyncSession,
+    league_key: str,
+    team_key: str,
+    *,
+    pairs: list[tuple[int, int]],
+    window: str = "this_week",
+    now: datetime | None = None,
+    activations: list[tuple[int, int | None]] | None = None,
+) -> LineupScenarioBatchResponse:
+    """Read-only batch: ONE context load and the same bounded SELECTs as a single scenario for up to five pairs and
+    activations in total. Each valid entry reuses the per-date assembly; invalid entries return their error inline."""
+    activations = parse_scenario_activations(activations) if activations else []
+    pairs = parse_scenario_pairs(pairs) if pairs or not activations else []
+    if len(pairs) + len(activations) > SCENARIO_BATCH_MAX_PAIRS:
+        raise HTTPException(422, f"At most {SCENARIO_BATCH_MAX_PAIRS} pairs and activations are accepted in total per request")
+    now = now or datetime.now(timezone.utc)
+    today = fantasy_date(now)
+    context = await _load_checked_context(session, league_key, team_key)
+    dates = scenario_dates(today, context.league.season or today.year, window)
+    errors: dict[tuple[int, int], ScenarioPairError] = {}
+    for pair in pairs:
+        try:
+            validate_scenario_players(context, *pair)
+        except HTTPException as error:
+            errors[pair] = ScenarioPairError(status_code=error.status_code, detail=str(error.detail))
+    valid = [pair for pair in pairs if pair not in errors]
+    scenarios: dict[tuple[int, int], LineupScenarioResponse] = {}
+    activation_errors: dict[tuple[int, int | None], ScenarioPairError] = {}
+    for entry in activations:
+        try:
+            validate_activation(context, *entry)
+        except HTTPException as error:
+            # D-05: the batch stays HTTP 200; each invalid entry carries a typed code.
+            activation_errors[entry] = ScenarioPairError(status_code=error.status_code, detail=str(error.detail),
+                code=getattr(error, "code", "VALIDATION_ERROR"))
+    valid_activations = [entry for entry in activations if entry not in activation_errors]
+    activation_results: dict[tuple[int, int | None], LineupActivationScenario] = {}
+    if valid or valid_activations:
+        season = _current_season(context.league.season, today)
+        # Shared reads (roster identity, ONE add-identity read, ONE schedule read, manifest, team assignments);
+        # every mapping below is derived separately per roster so pairs never influence each other or the baseline.
+        roster_rows = await _load_roster_identity_rows(session, league_key, team_key, context)
+        add_rows = {
+            row[0]: row
+            for row in (await _load_scenario_add_identities(session, league_key, sorted({a for a, _d in valid}))
+                if valid else [])
+        }
+        baseline = _derive_lineup_inputs(context, roster_rows, season)
+        pair_inputs = {
+            (add_id, drop_id): _scenario_inputs(context, roster_rows, add_rows, add_id, drop_id, season)
+            for add_id, drop_id in valid
+        }
+        query_nba_ids = set(baseline.query_nba_ids).union(
+            *(inputs.query_nba_ids for inputs in pair_inputs.values())
+        )
+        rows = (
+            await load_schedule_rows(session, query_nba_ids, season, dates[0], dates[-1])
+            if query_nba_ids else []
+        )
+        team_schedule = None
+        if query_nba_ids:
+            mapped_nba_ids = set(baseline.nba_id_to_internal).union(
+                *(inputs.nba_id_to_internal for inputs in pair_inputs.values())
+            )
+            team_schedule = await _load_team_schedule(session, season, mapped_nba_ids)
+
+        def prepare(inputs: LineupInputs) -> dict[date, DateScheduleEvidence]:
+            # Same as `_load_date_evidence`: team verification only when this roster has NBA IDs to read.
+            if inputs.query_nba_ids and team_schedule is not None:
+                _apply_team_schedule(inputs, *team_schedule)
+            return _classify_evidence(inputs, rows, dates, today, now)
+
+        def prepare_baseline() -> None:
+            if baseline.query_nba_ids and team_schedule is not None:
+                _apply_team_schedule(baseline, *team_schedule)
+
+        # CPU work runs off the event loop; cancellation lands between the baseline and each pair.
+        await asyncio.to_thread(prepare_baseline)
+
+        def run_pair(add_id: int, drop_id: int) -> LineupScenarioResponse:
+            scenario_inputs = pair_inputs[(add_id, drop_id)]
+            return assemble_scenario(
+                baseline,
+                team_key=team_key,
+                add_id=add_id,
+                drop_id=drop_id,
+                window=window,
+                dates=dates,
+                now=now,
+                # Fresh baseline evidence per pair (never shared mutable state between pairs).
+                baseline_evidence=_classify_evidence(baseline, rows, dates, today, now),
+                scenario_evidence=prepare(scenario_inputs),
+                scenario_inputs=scenario_inputs,
+            )
+
+        for add_id, drop_id in valid:
+            scenarios[(add_id, drop_id)] = await asyncio.to_thread(run_pair, add_id, drop_id)
+
+        def run_activation(activate_id: int, drop_id: int | None) -> LineupActivationScenario:
+            # Roster minus the drop only (the activated player is already on it): identity, collisions and team
+            # verification derive from exactly that roster, as for a pair.
+            scenario_inputs = _derive_lineup_inputs(
+                _activation_context(context, activate_id, drop_id),
+                [row for row in roster_rows if row[0] != drop_id], season,
+            )
+            return assemble_activation_scenario(
+                baseline,
+                team_key=team_key,
+                activate_id=activate_id,
+                drop_id=drop_id,
+                window=window,
+                dates=dates,
+                now=now,
+                baseline_evidence=_classify_evidence(baseline, rows, dates, today, now),
+                scenario_evidence=prepare(scenario_inputs),
+                scenario_inputs=scenario_inputs,
+            )
+
+        for activate_id, drop_id in valid_activations:
+            activation_results[(activate_id, drop_id)] = await asyncio.to_thread(run_activation, activate_id, drop_id)
+    capacity = getattr(context, "roster_capacity", None)
+    return LineupScenarioBatchResponse(
+        league_key=context.league.league_key,
+        team_key=team_key,
+        generated_at=now,
+        window=window,  # type: ignore[arg-type]
+        window_start=dates[0],
+        window_end=dates[-1],
+        label=scenario_window_label(window),
+        results=[
+            LineupScenarioPairResult(
+                add_player_id=add_id,
+                drop_player_id=drop_id,
+                status="ERROR" if (add_id, drop_id) in errors else "OK",
+                scenario=scenarios.get((add_id, drop_id)),
+                error=errors.get((add_id, drop_id)),
+            )
+            for add_id, drop_id in pairs
+        ],
+        activations=[
+            LineupActivationResult(
+                activate_player_id=activate_id,
+                drop_player_id=drop_id,
+                status="ERROR" if (activate_id, drop_id) in activation_errors else "OK",
+                scenario=activation_results.get((activate_id, drop_id)),
+                error=activation_errors.get((activate_id, drop_id)),
+            )
+            for activate_id, drop_id in activations
+        ],
+        transaction_eligibility=getattr(capacity, "transaction_eligibility", None) if capacity else None,
+    )
+
+
+async def get_lineup_scenario(
+    session: AsyncSession,
+    league_key: str,
+    team_key: str,
+    *,
+    add_player_id: int,
+    drop_player_id: int,
+    window: str = "this_week",
+    now: datetime | None = None,
+) -> LineupScenarioResponse:
+    """Read-only single pair: the batch path with one pair; a validation error is raised as the HTTP error."""
+    if add_player_id == drop_player_id:
+        raise HTTPException(422, "add_player_id and drop_player_id must differ")
+    batch = await get_lineup_scenarios(
+        session, league_key, team_key, pairs=[(add_player_id, drop_player_id)], window=window, now=now,
+    )
+    result = batch.results[0]
+    if result.error is not None:
+        raise HTTPException(result.error.status_code, result.error.detail)
+    assert result.scenario is not None
+    return result.scenario
+
+
+def configured_league_key(team_key: str) -> str:
+    """The league key is the configured team key's prefix before '.t.'."""
+    league_key, separator, _team = team_key.rpartition(".t.")
+    if not separator or not league_key:
+        raise HTTPException(409, "Configured analysis team key is not a Yahoo team key.")
+    return league_key
+
+
+async def get_lineup_context(
+    session: AsyncSession,
+    team_key: str,
+    *,
+    now: datetime | None = None,
+) -> LineupContextResponse:
+    """Read-only: one SELECT of persisted league and team names; no provider call, no write."""
+    league_key = configured_league_key(team_key)
+    row = (await session.execute(
+        select(League.league_name, FantasyTeam.team_name, Team.team_name)
+        .select_from(League)
+        .outerjoin(FantasyTeam, (FantasyTeam.league_key == League.league_key) & (FantasyTeam.team_key == team_key))
+        .outerjoin(Team, (Team.league_key == League.league_key) & (Team.team_key == team_key))
+        .where(League.league_key == league_key)
+    )).first()
+    league_name, fantasy_team_name, team_name = row if row is not None else (None, None, None)
+    return LineupContextResponse(
+        league_key=league_key,
+        team_key=team_key,
+        team_name=fantasy_team_name or team_name,
+        league_name=league_name,
+        pacific_today=fantasy_date(now),
     )
 
 

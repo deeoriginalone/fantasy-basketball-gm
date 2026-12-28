@@ -14,6 +14,7 @@ import type {
   YahooRosterBaseline,
 } from "./types";
 import type { WaiverBoard, WaiverImpact, WaiverMode, WaiverRefreshStatus, TransactionAnalysis } from "./waiverTypes";
+import type { LineupContext, LineupPlanResponse, LineupResponse, LineupScenarioBatchResponse, LineupScenarioResponse, ScenarioWindow } from "./lineupTypes";
 
 export type MockRehearsalAction =
   | "normal" | "fast" | "step_one_pick" | "deliver_next_snapshot" | "pause_source"
@@ -150,6 +151,8 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs?: numb
 // Waiver reads normally finish in seconds; the proxy cuts requests at 60 seconds. This client limit
 // only covers a proxy that never answers.
 const WAIVER_READ_TIMEOUT_MS = 75_000;
+// Lineup reads share the backend heavy-read slot and can queue behind other analyses.
+const LINEUP_READ_TIMEOUT_MS = 75_000;
 
 export const api = {
   getWaivers: (mode: WaiverMode, signal?: AbortSignal) =>
@@ -178,6 +181,43 @@ export const api = {
     request<League>(`/api/v1/league?league_key=${encodeURIComponent(leagueKey)}`, { signal }),
   getRosters: (leagueKey: string, signal?: AbortSignal) =>
     request<YahooRosterBaseline[]>(`/api/v1/rosters?league_key=${encodeURIComponent(leagueKey)}`, { signal }),
+  // Daily Matchup Command Center: GET-only, read-only lineup analysis of the configured team.
+  getLineupContext: (signal?: AbortSignal) =>
+    request<LineupContext>("/api/v1/lineup/context", { signal }, 30_000),
+  getLineup: (leagueKey: string, teamKey: string, date: string, signal?: AbortSignal) =>
+    request<LineupResponse>(
+      `/api/v1/leagues/${encodeURIComponent(leagueKey)}/teams/${encodeURIComponent(teamKey)}/lineup?${new URLSearchParams({ date })}`,
+      { signal }, LINEUP_READ_TIMEOUT_MS,
+    ),
+  getLineupPlan: (leagueKey: string, teamKey: string, signal?: AbortSignal) =>
+    request<LineupPlanResponse>(
+      `/api/v1/leagues/${encodeURIComponent(leagueKey)}/teams/${encodeURIComponent(teamKey)}/lineup/plan`,
+      { signal }, LINEUP_READ_TIMEOUT_MS,
+    ),
+  // Read-only add/drop lineup scenario: baseline vs scenario usable starts over a rolling window (never executed).
+  getLineupScenario: (leagueKey: string, teamKey: string, addPlayerId: number, dropPlayerId: number, window: ScenarioWindow,
+    signal?: AbortSignal) =>
+    request<LineupScenarioResponse>(
+      `/api/v1/leagues/${encodeURIComponent(leagueKey)}/teams/${encodeURIComponent(teamKey)}/lineup/scenario?${new URLSearchParams({
+        add_player_id: String(addPlayerId), drop_player_id: String(dropPlayerId), window,
+      })}`,
+      { signal }, LINEUP_READ_TIMEOUT_MS,
+    ),
+  /** Up to five ADD:DROP pairs sharing one backend input load; per-pair errors come back inline. GET only. */
+  getLineupScenarios: (leagueKey: string, teamKey: string, pairs: { add: number; drop: number }[], window: ScenarioWindow,
+    signal?: AbortSignal, activations: { activate: number | string; drop?: number | string | null }[] = []) => {
+    // V2.2: IL activations (ACTIVATE[:DROP]) share the same GET batch and its limits; empty pairs are omitted.
+    const params = new URLSearchParams();
+    if (pairs.length) params.set("pairs", pairs.map((pair) => `${pair.add}:${pair.drop}`).join(","));
+    if (activations.length) {
+      params.set("activate", activations.map((item) => (item.drop == null ? `${item.activate}` : `${item.activate}:${item.drop}`)).join(","));
+    }
+    params.set("window", window);
+    return request<LineupScenarioBatchResponse>(
+      `/api/v1/leagues/${encodeURIComponent(leagueKey)}/teams/${encodeURIComponent(teamKey)}/lineup/scenarios?${params}`,
+      { signal }, LINEUP_READ_TIMEOUT_MS,
+    );
+  },
   getTeamCategoryBaseline: (leagueKey: string, signal?: AbortSignal) =>
     request<TeamCategoryBaseline>(
       `/api/v1/team-category-baseline?league_key=${encodeURIComponent(leagueKey)}`,

@@ -823,3 +823,117 @@ h1, h2, p { margin-top: 0; }
 .waiver-permanent-drop .waiver-move-facts dt { color: #4f5a55; }
 .waiver-permanent-drop p { margin: 4px 0 0; font-size: .86rem; }
 .waiver-buckets { margin: 4px 0 0; padding-left: 18px; font-size: .82rem; color: var(--muted, #687570); overflow-wrap: anywhere; }
+
+/* Daily Matchup Command Center (read-only) */
+.matchup-nav { display: flex; flex-wrap: wrap; gap: 16px; }
+.matchup-live:empty { display: none; }
+.matchup-live { margin: 0 0 12px; color: var(--muted); }
+.matchup-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 20px; margin: 0 0 16px; }
+.matchup-facts dt { color: var(--muted); font: 500 10px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.matchup-facts dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.matchup-date-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 8px 0 12px; }
+.matchup-date-input { display: grid; gap: 4px; font-size: 12px; font-weight: 600; }
+.matchup-date-input input { height: 38px; padding: 0 8px; border: 1px solid #b8c4bc; border-radius: 4px; background: #fff; }
+.matchup-failure { flex-wrap: wrap; justify-content: space-between; }
+.matchup-failure p { margin: 0; }
+.matchup-legend p { margin: 0 0 8px; }
+.matchup-table { min-width: 960px; }
+.matchup-table.matchup-compact { min-width: 720px; }
+.matchup-table tbody th { font-weight: 650; }
+.matchup-table tr[aria-current="date"] { background: #f0f6e1; }
+.matchup-list { margin: 0 0 12px; padding-left: 20px; line-height: 1.6; }
+.matchup-games { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.matchup-games li { display: flex; flex-wrap: wrap; gap: 10px; padding: 8px 10px; border-left: 3px solid #8c9baa; }
+.matchup-games li.schedule-verified_zero { border-color: var(--forest); }
+.matchup-games li.schedule-unknown { border-color: #e8b34c; }
+.matchup-games li.schedule-completed { border-color: #5b7fa6; }
+.matchup-details > summary { cursor: pointer; font-weight: 700; margin: 8px 0; }
+.matchup-details h3 { font-size: 14px; }
+
+/* Weekly Points Maximizer (V2) */
+.wpm-subtitle { margin: 2px 0 0; color: #4f5b57; font: 600 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.wpm-waiver-link { align-self: center; }
+.matchup-horizon { margin: 0 0 16px; }
+.matchup-horizon p { margin: 6px 0 0; color: #4f5b57; }
+.wpm-horizon-options { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.wpm-horizon-label { font-weight: 700; }
+.wpm-horizon-option { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; cursor: pointer; }
+.wpm-acquisition { margin: 0 0 12px; padding: 10px 12px; border-left: 3px solid #5b7fa6; background: #f6f8fa; }
+.wpm-acquisition p { margin: 0 0 4px; }
+.wpm-moves { display: grid; gap: 12px; }
+.wpm-move { padding: 12px 14px; border: 1px solid #c9d3cc; border-radius: 6px; background: #fff; }
+.wpm-move h3 { margin: 0 0 8px; font-size: 15px; }
+.wpm-move p { margin: 0 0 6px; }
+.wpm-badge { display: inline-block; padding: 4px 8px; border-radius: 4px; font-weight: 650; }
+.wpm-caution { background: #fff4dc; border: 1px solid #c98a12; color: #5c3d00; }
+.wpm-gap { color: #6b4a00; font-weight: 600; }
+.wpm-table-controls { display: flex; flex-wrap: wrap; gap: 16px; margin: 0 0 10px; }
+.wpm-table-controls label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; }
+.wpm-table-controls input, .wpm-table-controls select { height: 34px; padding: 0 8px; border: 1px solid #b8c4bc; border-radius: 4px; background: #fff; }
+/* D-06: the 11-column roster table fits a 1440px viewport; it scrolls horizontally only below ~1100px. */
+.wpm-roster-table { min-width: 1040px; table-layout: auto; font-size: 13px; }
+.wpm-roster-table th, .wpm-roster-table td { padding: 8px 6px; overflow-wrap: anywhere; }
+.wpm-roster-table select { max-width: 100%; }
+/* Headers wrap only between words ("Current slot", never "Curren t slot"). */
+.wpm-roster-table th { overflow-wrap: normal; word-break: normal; hyphens: none; }
+.wpm-sort { padding: 0; border: 0; background: none; font: inherit; font-weight: 700; cursor: pointer; text-align: left; color: inherit; }
+.wpm-expand { width: 24px; height: 24px; margin-right: 6px; border: 1px solid #8c9baa; border-radius: 4px; background: #fff; cursor: pointer; }
+.matchup-advanced > summary { cursor: pointer; font-weight: 800; letter-spacing: .04em; margin: 16px 0 10px; }
+.wpm-conflict { background: #fde8e6; border: 1px solid #b3261e; color: #5c0f0a; }
+.wpm-ros { margin: 6px 0; padding: 8px 10px; border-left: 3px solid #6c7a89; background: #f7f8f6; }
+.wpm-ros p { margin: 0 0 4px; }
+.wpm-ros .muted { color: #4f5b57; }
+/* V2.1 unified opportunities table, IL blocker cards, daily timing banner, compare table. */
+.wpm-opportunity-table { min-width: 980px; table-layout: auto; font-size: 13px; }
+.wpm-opportunity-table th, .wpm-opportunity-table td { padding: 8px 6px; vertical-align: top; overflow-wrap: anywhere; }
+.wpm-opportunity-table thead th { overflow-wrap: normal; word-break: normal; }
+.wpm-opportunity-table small, .wpm-compare-table small { display: block; margin-top: 3px; color: #4f5b57; font-size: 12px; }
+.wpm-category-a > th { border-left: 4px solid #2e7d4f; }
+.wpm-category-b > th { border-left: 4px solid #5b7fa6; }
+.wpm-category-c > th { border-left: 4px solid #b3261e; }
+.wpm-category-c { background: #fdf3f2; }
+.wpm-il-cards { display: grid; gap: 10px; margin: 0 0 12px; }
+.wpm-il-card { padding: 10px 12px; border: 1px solid #b3261e; border-left-width: 4px; border-radius: 6px; background: #fdf3f2; color: #3d1410; }
+.wpm-il-card h3 { margin: 0 0 6px; font-size: 15px; }
+.wpm-il-card p { margin: 4px 0 0; }
+.wpm-il-card dt, .wpm-il-card .muted { color: #4a2f2b; }
+.wpm-timing { margin: 0 0 12px; }
+.wpm-no-move { margin: 0 0 12px; }
+.wpm-no-move p { margin: 0 0 4px; }
+.wpm-postmove-select, .wpm-compare-select { display: inline-grid; gap: 4px; margin: 0 0 10px; font-size: 12px; font-weight: 600; }
+.wpm-postmove-select select, .wpm-compare-select select { height: 34px; padding: 0 8px; border: 1px solid #b8c4bc; border-radius: 4px; background: #fff; }
+.wpm-compare-table { font-size: 13px; }
+
+/* V2.2: dev preview identifier, shared eligibility banner, IL holdover strategy, hypothetical rows, schedule explanation. */
+.wpm-dev-banner { margin: 0 0 10px; padding: 6px 10px; border: 2px dashed #7a4b00; border-radius: 6px; background: #fff4d6; color: #3d2600; font-size: 13px; }
+.wpm-eligibility-banner { margin: 0 0 12px; border-left: 4px solid #8a5a00; }
+.wpm-eligibility-banner p { margin: 4px 0; }
+.wpm-model-line, .waiver-model-line { margin: 4px 0; color: #4f4a3a; font-size: 13px; }
+.wpm-category-h > th { border-left: 4px solid #8a5a00; }
+.wpm-category-h { background: #fffaf0; }
+.wpm-row-details { margin-top: 4px; font-size: 12px; }
+.wpm-row-details summary, .wpm-eligibility-banner summary { cursor: pointer; }
+.wpm-row-details summary:focus-visible, .wpm-eligibility-banner summary:focus-visible { outline: 2px solid #1f4f8f; outline-offset: 2px; }
+.wpm-schedule-explanation { display: block; margin-top: 3px; color: #6a3d00; font-size: 12px; }
+.wpm-il-table { min-width: 1040px; font-size: 13px; }
+.wpm-il-table th, .wpm-il-table td { padding: 8px 6px; vertical-align: top; overflow-wrap: anywhere; }
+.wpm-il-table thead th { overflow-wrap: normal; word-break: normal; }
+.wpm-activation-controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 10px 0; }
+.wpm-activation-controls label { display: flex; gap: 6px; align-items: center; font-weight: 600; }
+.wpm-activation-controls p { flex-basis: 100%; margin: 0; }
+.wpm-scenarios { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; }
+.wpm-scenario { padding: 10px 12px; border: 1px solid #c9d1cd; border-radius: 6px; background: #fbfcfb; min-width: 0; }
+.wpm-scenario h3 { margin: 0 0 6px; font-size: 15px; }
+.wpm-scenario p { margin: 4px 0; }
+@media (max-width: 900px) { .wpm-scenarios { grid-template-columns: 1fr; } }
+
+
+/* V2.2.1: per-type transaction status strip, owner-observed rule notice and short row chips (compact, one line). */
+.wpm-transaction-strip { margin: 0 0 8px; }
+.wpm-transaction-strip ul { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.4; }
+.wpm-transaction-strip li { color: #33403b; }
+.wpm-transaction-strip li.is-blocked { color: #8a1f17; }
+.wpm-transaction-strip li.is-owner_observed_rule, .wpm-transaction-strip li.is-additional_check_required { color: #6b4a00; }
+.wpm-owner-rule { margin: 6px 0; padding: 6px 10px; border-left: 3px solid #b07d00; background: #fff8e6; font-size: 13px; }
+.wpm-type-chip { display: inline-block; padding: 1px 6px; border: 1px solid #b07d00; border-radius: 3px; background: #fff8e6; color: #6b4a00; font: 600 11px var(--mono); }
+.waiver-move-card.is-owner-rule { border-color: #b07d00; }

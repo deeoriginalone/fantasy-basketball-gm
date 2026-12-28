@@ -15,10 +15,17 @@ FormWindowKey = Literal["LAST_7_DAYS", "LAST_14_DAYS", "LAST_30_DAYS", "CURRENT_
 FormTrendLabel = Literal["IMPROVING", "DECLINING", "STABLE", "MIXED", "INSUFFICIENT EVIDENCE"]
 # What a supported move is for: STREAM (Rest of Week / Next 7 Days), TWO_WEEK_STREAM (Next 14 Days) or
 # LONGER_TERM_ADD (Rest of Season Outlook, or a value-led add with longer-term Season Evidence).
-MoveIntent = Literal["STREAM", "TWO_WEEK_STREAM", "LONGER_TERM_ADD", "WATCH", "HOLD", "INSUFFICIENT_EVIDENCE"]
-Decision = Literal["MUST ADD", "ADD", "STREAM", "WATCH", "PASS", "INSUFFICIENT EVIDENCE"]
+MoveIntent = Literal["STREAM", "TWO_WEEK_STREAM", "LONGER_TERM_ADD", "WATCH", "HOLD", "INSUFFICIENT_EVIDENCE",
+    "YAHOO_CHECK_REQUIRED"]
+# V2.2: "HYPOTHETICAL - YAHOO CHECK REQUIRED" replaces a model ADD/STREAM/MUST ADD on every surface while the shared
+# transaction_eligibility is not CLEAR; the model verdict stays in the separate model_* fields.
+HYPOTHETICAL_DECISION = "HYPOTHETICAL - YAHOO CHECK REQUIRED"
+HYPOTHETICAL_HEADLINE = "Model-supported comparison; Yahoo transaction eligibility is not verified."
+# Fix round 1 (Guardian 5): a VERIFIED exhausted weekly acquisition limit is not "not verified"; gated rows say this.
+WEEKLY_LIMIT_LABEL = "BLOCKED — WEEKLY ACQUISITION LIMIT REACHED"
+Decision = Literal["MUST ADD", "ADD", "STREAM", "WATCH", "PASS", "INSUFFICIENT EVIDENCE", "HYPOTHETICAL - YAHOO CHECK REQUIRED"]
 # Transaction shape and plain-language action vocabulary shared by every waiver surface.
-ActionType = Literal["ADD_ONLY", "MOVE_TO_IL_THEN_ADD", "ADD_DROP", "WATCH", "HOLD", "INSUFFICIENT_EVIDENCE"]
+ActionType = Literal["ADD_ONLY", "MOVE_TO_IL_THEN_ADD", "ADD_DROP", "WATCH", "HOLD", "INSUFFICIENT_EVIDENCE", "YAHOO_CHECK_REQUIRED"]
 TransactionShape = Literal["ADD_ONLY", "MOVE_TO_IL_THEN_ADD", "ADD_DROP", "UNDETERMINED"]
 ComparisonType = Literal["ADD_DROP", "ADD_ONLY", "MOVE_TO_IL_THEN_ADD"]
 SlotKind = Literal["starting", "bench", "injury", "unsupported"]
@@ -28,8 +35,28 @@ SlotKind = Literal["starting", "bench", "injury", "unsupported"]
 # under POTENTIAL TARGETS TO CHECK IN YAHOO, never as a move, best option, group pick or WATCH.
 DecisionSupportClass = Literal[
     "SUPPORTED_ACTION", "BEST_MEASURED_OPTION", "WATCH", "MEASURED", "POTENTIAL_TARGET", "UNAVAILABLE",
+    "HYPOTHETICAL_YAHOO_CHECK",
 ]
-DecisionSupportState = Literal["SUPPORTED_ACTION", "BEST_MEASURED_OPTION", "WATCH", "POTENTIAL_TARGETS", "UNAVAILABLE"]
+DecisionSupportState = Literal[
+    "SUPPORTED_ACTION", "BEST_MEASURED_OPTION", "WATCH", "POTENTIAL_TARGETS", "UNAVAILABLE", "HYPOTHETICAL_YAHOO_CHECK",
+]
+# V2.2 per-injury-slot-occupant IL state. VERIFIED_IL_HOLDOVER is part of the vocabulary but is never produced: it would
+# need persisted roster history proving the player was placed while IL-eligible, and no roster history is stored.
+IlState = Literal[
+    "CURRENTLY_IL_ELIGIBLE", "POSSIBLE_IL_HOLDOVER", "VERIFIED_IL_HOLDOVER", "IL_ELIGIBILITY_UNKNOWN",
+    "ROSTER_DATA_CONFLICT",
+]
+TransactionEligibilityState = Literal["CLEAR", "YAHOO_CHECK_REQUIRED", "BLOCKED"]
+# V2.2.1 per-transaction-type eligibility (ADD_ONLY / ADD_DROP / MOVE_TO_IL_THEN_ADD) on the same shared object.
+TransactionTypeCapacity = Literal["SUPPORTED", "REQUIRES_DROP", "REQUIRES_IL_MOVE", "NOT_AVAILABLE", "UNDETERMINED"]
+TransactionTypeState = Literal["CLEAR", "OWNER_OBSERVED_RULE", "ADDITIONAL_CHECK_REQUIRED", "BLOCKED"]
+TransactionTypeBasis = Literal["PERSISTED_EVIDENCE", "OWNER_OBSERVED_RULE", "NONE"]
+# Only these per-type states keep a model verdict actionable; anything else (or absent) is hypothetical (fail closed).
+ACTIONABLE_TYPE_STATES: frozenset[str] = frozenset({"CLEAR", "OWNER_OBSERVED_RULE"})
+OWNER_OBSERVED_RULE_TEXT = ("Owner-observed (not provider-verified): with an open regular roster spot, an ADD was accepted "
+    "while a player stayed in IL after losing IL eligibility. This app has not verified the rule, and Yahoo may apply it "
+    "differently.")
+OWNER_RULE_LABEL = ("ADD ONLY — capacity supported by owner-observed Yahoo behavior (IL holdover kept); confirm in Yahoo")
 AvailabilityClass = Literal[
     "CONFIRMED_FA",
     "CONFIRMED_WAIVER",
@@ -70,10 +97,13 @@ OptionGroupKey = Literal[
     "BEST_GUARD", "BEST_WING_FORWARD", "BEST_CENTER", "BEST_MULTI_POSITION", "BEST_SHORT_TERM", "BEST_LONGER_TERM",
 ]
 # The answer every option gives to "should I make this move?" (backend-owned; the page never infers one).
-TransactionVerdict = Literal["SUPPORTED_ADD", "WATCH_ONLY", "NEAR_TIE", "DO_NOT_ADD", "CANNOT_EVALUATE"]
+TransactionVerdict = Literal["SUPPORTED_ADD", "WATCH_ONLY", "NEAR_TIE", "DO_NOT_ADD", "CANNOT_EVALUATE", "HYPOTHETICAL_YAHOO_CHECK"]
 # One drop's answer from the same gated exact-pair decisions the optimizer uses: a supported replacement exists, only
 # WATCH (positive but sample-blocked) replacements exist, no replacement passes the gates, or nothing is measured.
-RosterDecision = Literal["review_replacement", "watch_replacement", "keep_on_measured_model", "unavailable"]
+# V2.2 (Guardian r1): "hypothetical_replacement" is the gated form of "review_replacement" while the shared
+# transaction_eligibility is not CLEAR (the model value is kept in `model_roster_decision` / `model_decision`).
+RosterDecision = Literal["review_replacement", "watch_replacement", "keep_on_measured_model", "unavailable",
+    "hypothetical_replacement"]
 # Why a form window has no fantasy PPG; the page shows the reason instead of a bare "n/a".
 FormReason = Literal[
     "NO_GAMES_IN_WINDOW", "GAME_LOGS_MISSING", "MAPPING_UNRESOLVED", "DATA_STALE", "SCORING_FIELD_MISSING",
@@ -661,6 +691,56 @@ class RosterAssignment(BaseModel):
     lineup_eligible: bool = False
     injury_note: str | None = None
     detail: str = ""
+    # V2.2: set only for injury-slot occupants (None for every other assignment).
+    il_state: IlState | None = None
+
+
+class IlHoldover(BaseModel):
+    player_id: int
+    player_name: str
+    roster_slot: str | None = None
+    yahoo_status: str | None = None
+    eligible_positions: list[str] | None = None
+    il_state: IlState
+    # V2.2.1: "roster" (the persisted roster entry), "player_pool" (fallback to the league player pool) or None.
+    eligibility_source: str | None = None
+
+
+class TransactionTypeEligibility(BaseModel):
+    """V2.2.1: the eligibility of ONE transaction type, derived from the same capacity evidence as the top level."""
+    transaction_type: ComparisonType
+    capacity: TransactionTypeCapacity
+    state: TransactionTypeState
+    basis: TransactionTypeBasis
+    label: str = ""
+    reasons: list[str] = Field(default_factory=list)
+    unverified_checks: list[str] = Field(default_factory=list)
+
+
+class TransactionEligibility(BaseModel):
+    """V2.2: the one Yahoo transaction-eligibility answer every waiver and lineup surface reads.
+
+    CLEAR: persisted roster evidence is consistent and every injury-slot occupant is currently IL-eligible.
+    YAHOO_CHECK_REQUIRED: capacity is determined, but an injury-slot occupant is a possible IL holdover or has unknown
+    IL eligibility; the top level is never CLEAR then. V2.2.1 `by_transaction_type` says which transaction types remain
+    model-actionable: only an ADD_ONLY with an open regular spot can rest on the owner-observed (not provider-verified)
+    holdover behaviour; every other type needs an additional Yahoo check.
+    BLOCKED: capacity is undetermined (missing, stale or conflicting roster evidence) or the verified weekly
+    acquisition limit is reached; nothing is actionable.
+    """
+    state: TransactionEligibilityState
+    label: str = ""
+    headline: str = ""
+    reasons: list[str] = Field(default_factory=list)
+    il_holdovers: list[IlHoldover] = Field(default_factory=list)
+    by_transaction_type: list[TransactionTypeEligibility] = Field(default_factory=list)
+    owner_observed_rule: str | None = None
+    # Fix round 1 (Guardian 7): min(open regular spots, weekly adds remaining) while ADD_ONLY rests on the owner rule,
+    # else null. Owner-rule ADD ONLY rows beyond this number are alternatives ("choose one"), never extra adds.
+    owner_rule_add_limit: int | None = None
+    weekly_adds_remaining: int | None = None
+    weekly_add_limit: int | None = None
+    weekly_adds_state: str | None = None
 
 
 class InjuryMoveOption(BaseModel):
@@ -708,6 +788,9 @@ class RosterCapacity(BaseModel):
     move_to_injury_slot_options: list[InjuryMoveOption] = Field(default_factory=list)
     injury_move_blockers: list[InjuryMoveBlocker] = Field(default_factory=list)
     additions_after_injury_moves: int | None = None
+    # V2.2.1 roster flexibility: regular-slot players with fresh status whose saved eligibility lists an injury slot
+    # (M in "adds without a drop = R + min(I, M)"); None when capacity is undetermined.
+    il_movable_regular_players: int | None = None
     requires_drop: bool | None = None
     requires_roster_move: bool | None = None
     drop_requirement_reason: str
@@ -719,6 +802,7 @@ class RosterCapacity(BaseModel):
     evidence: Evidence
     status_evidence: Evidence
     transaction_legality_quality: Evidence
+    transaction_eligibility: TransactionEligibility | None = None
     limitations: list[str] = Field(default_factory=list)
 
 
@@ -958,6 +1042,18 @@ class Candidate(BaseModel):
     drop_alternatives: list[DropAlternative] = Field(default_factory=list)
     drop_choice: str = ""
     evidence_dimensions: list[EvidenceDimension] = Field(default_factory=list)
+    # V2.2: when transaction_eligibility is not CLEAR, an actionable model verdict is replaced by
+    # HYPOTHETICAL - YAHOO CHECK REQUIRED and the underlying model values are kept here (None when not gated).
+    model_recommended_action: Decision | None = None
+    model_recommended_action_type: ActionType | None = None
+    model_action_label: str | None = None
+    model_verdict: TransactionVerdict | None = None
+    model_verdict_text: str | None = None
+    model_move_intent: MoveIntent | None = None
+    # Guardian r1: the ungated roster decision when `roster_decision` was gated to hypothetical_replacement.
+    model_roster_decision: RosterDecision | None = None
+    # V2.2.1: "OWNER_OBSERVED_RULE" when an ADD_ONLY verdict rests on the owner-observed holdover behaviour.
+    transaction_basis: str | None = None
 
 
 def availability_class(row: Candidate) -> str:
@@ -1062,6 +1158,9 @@ class DecisionOption(BaseModel):
     pair: OptionPair | None = None
     current_season_games: int = 0
     evidence_dimensions: list[EvidenceDimension] = Field(default_factory=list)
+    # V2.2: SUPPORTED_ACTION when this option was gated to HYPOTHETICAL_YAHOO_CHECK; None otherwise.
+    model_classification: DecisionSupportClass | None = None
+    transaction_basis: str | None = None
 
 
 class OptionGroupPick(BaseModel):
@@ -1131,6 +1230,11 @@ class FillRecommendation(BaseModel):
     comparison: DropOption | None = None
     reasons: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+    model_action_type: ActionType | None = None
+    model_label: str | None = None
+    model_decision: Decision | None = None
+    # V2.2.1: "OWNER_OBSERVED_RULE" when an ADD_ONLY verdict rests on the owner-observed holdover behaviour.
+    transaction_basis: str | None = None
 
 
 class RawModelComparison(BaseModel):
@@ -1157,6 +1261,11 @@ class DropSummary(BaseModel):
     # The first WATCH pair in the canonical order when the answer is WATCH; None otherwise.
     watch_candidate_id: int | None = None
     highest_raw_comparison: RawModelComparison | None = None
+    # V2.2: the ungated model result/headline when `result` was gated to HYPOTHETICAL - YAHOO CHECK REQUIRED.
+    model_result: str | None = None
+    model_headline: str | None = None
+    # Guardian r1: the ungated decision when `decision` was gated to hypothetical_replacement (None otherwise).
+    model_decision: RosterDecision | None = None
 
 
 class WaiverBoard(BaseModel):
@@ -1171,6 +1280,10 @@ class WaiverBoard(BaseModel):
     best_add_for_team_id: int | None
     # On a full roster, the drop of the supported pair; it always equals the optimizer's best transaction.
     best_drop_for_team_id: int | None = None
+    # Guardian r1: the model-level ids, always set. While transaction_eligibility is not CLEAR the two fields above
+    # are null (nothing is currently actionable) and only these name the model's best pair.
+    model_best_add_for_team_id: int | None = None
+    model_best_drop_for_team_id: int | None = None
     team_needs: list[str]
     candidates: list[Candidate]
     excluded_count: int
@@ -1200,6 +1313,10 @@ class WaiverBoard(BaseModel):
     availability_summary: AvailabilitySummary | None = None
     acquisition_context: "AcquisitionContext | None" = None
     sample_policy: str = ""
+    transaction_eligibility: TransactionEligibility | None = None
+    model_recommended_action_type: ActionType | None = None
+    # V2.2.1: "OWNER_OBSERVED_RULE" when an ADD_ONLY verdict rests on the owner-observed holdover behaviour.
+    transaction_basis: str | None = None
 
 
 class WaiverImpact(BaseModel):
@@ -1211,6 +1328,7 @@ class WaiverImpact(BaseModel):
     comparison: DropOption | None
     limitations: list[str]
     roster_capacity: RosterCapacity | None = None
+    transaction_eligibility: TransactionEligibility | None = None
 
 
 class SwapAnalysis(BaseModel):
@@ -1221,6 +1339,7 @@ class SwapAnalysis(BaseModel):
     comparison: DropOption
     reasons: list[str]
     limitations: list[str]
+    model_decision: Decision | None = None
 
 
 class AcquisitionContext(BaseModel):
@@ -1245,7 +1364,7 @@ class TransactionAnalysis(BaseModel):
     mode: Mode
     generated_at: datetime
     model_version: str = MODEL_VERSION
-    decision: Literal["MUST ADD", "ADD", "STREAM", "HOLD", "INSUFFICIENT EVIDENCE"]
+    decision: Literal["MUST ADD", "ADD", "STREAM", "HOLD", "INSUFFICIENT EVIDENCE", "HYPOTHETICAL - YAHOO CHECK REQUIRED"]
     decision_reasons: list[str] = Field(default_factory=list)
     best_transaction: SwapAnalysis | None
     top_supported_transactions: list[SwapAnalysis]
@@ -1273,6 +1392,13 @@ class TransactionAnalysis(BaseModel):
     watch_addition_count: int = 0
     excluded_addition_count: int = 0
     excluded_addition_reasons: dict[str, int] = Field(default_factory=dict)
+    # V2.2: the shared Yahoo transaction eligibility and the ungated model answer (always set by the engine).
+    transaction_eligibility: TransactionEligibility | None = None
+    model_decision: str | None = None
+    model_recommended_action_type: ActionType | None = None
+    model_action_label: str | None = None
+    # V2.2.1: "OWNER_OBSERVED_RULE" when an ADD_ONLY verdict rests on the owner-observed holdover behaviour.
+    transaction_basis: str | None = None
 
 
 

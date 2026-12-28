@@ -40,7 +40,7 @@ from app.features.waivers.contracts import (
     availability_class,
 )
 from app.features.waivers.explanation import permanent_drop_blocked, permanent_drop_note
-from app.features.waivers.production import PRIOR_GAMES, blend_label, blend_math, season_blend, weighted_blend
+from app.features.waivers.production import PRIOR_GAMES, freshness, blend_label, blend_math, season_blend, weighted_blend
 from app.features.waivers.sample import SAMPLE_TIER_LABELS, sample_assessment, sample_label, sufficient_sample
 from app.services.draft.player_status import recommendation_eligibility, status_is_supported, yahoo_status_label
 
@@ -67,12 +67,15 @@ GROUPS: tuple[tuple[OptionGroupKey, str], ...] = (
     ("BEST_SHORT_TERM", "SHORT-TERM SCHEDULE OPTION"),
     ("BEST_LONGER_TERM", "LONGER-TERM OPTION"),
 )
-VERDICT_ORDER = {"SUPPORTED_ADD": 0, "WATCH_ONLY": 1, "NEAR_TIE": 2, "DO_NOT_ADD": 3, "CANNOT_EVALUATE": 4}
+VERDICT_ORDER = {"SUPPORTED_ADD": 0, "HYPOTHETICAL_YAHOO_CHECK": 0, "WATCH_ONLY": 1, "NEAR_TIE": 2, "DO_NOT_ADD": 3,
+    "CANNOT_EVALUATE": 4}
 
 
 def group_title(noun: str, verdict: str | None) -> str:
     if verdict == "SUPPORTED_ADD":
         return f"BEST SUPPORTED {noun} ADD"
+    if verdict == "HYPOTHETICAL_YAHOO_CHECK":
+        return f"BEST MODEL-SUPPORTED {noun} ADD — YAHOO CHECK REQUIRED"
     if verdict == "WATCH_ONLY":
         return f"BEST AVAILABLE {noun} TO MONITOR — not a supported add"
     if verdict == "NEAR_TIE":
@@ -142,16 +145,16 @@ def measured_production(
                 detail=f"{reason}; a measured comparison needs this season's games.")
         if recent_games:
             basis, as_of = "RECENT", recent_as_of
-            stale = (as_of is None or now - as_of > timedelta(days=7)
+            stale = (as_of is None or freshness(as_of, now, 7) == "stale"
                 or (recent_latest_game is not None and recent_latest_game < today - timedelta(days=7)))
         else:
             basis, as_of = "CURRENT_SEASON", current_as_of
-            stale = as_of is None or now - as_of > timedelta(days=7)
+            stale = as_of is None or freshness(as_of, now, 7) == "stale"
         value, games, current = blend.value, blend.current_games, blend.current_value
         weight, buckets = 1 - blend.prior_share, blend.buckets
     elif current_games and current_value is not None:
         basis, value, games, as_of, current = "CURRENT_SEASON", current_value, current_games, current_as_of, current_value
-        stale = as_of is None or now - as_of > timedelta(days=7)
+        stale = as_of is None or freshness(as_of, now, 7) == "stale"
         buckets = weighted_blend([("CURRENT_SEASON", games, value, float(games), None, None)], season,
             (prior_games, prior_value, float(SHRINKAGE_GAMES), prior_season)).buckets
         if prior_value is not None:

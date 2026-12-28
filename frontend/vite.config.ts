@@ -1,13 +1,17 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+// Local preview override only (no @types/node dependency); the default target is unchanged.
+const proxyTarget = (globalThis as { process?: { env?: Record<string, string | undefined> } })
+  .process?.env?.VITE_API_PROXY_TARGET || "https://localhost:18002";
+
 export default defineConfig({
   plugins: [react()],
   server: {
     host: "0.0.0.0",
     proxy: {
       "/api": {
-        target: "https://localhost:18002",
+        target: proxyTarget,
         changeOrigin: true,
         secure: false,
       },

@@ -3,9 +3,45 @@ export type SampleTier = "INSUFFICIENT" | "VERY_LOW" | "LIMITED" | "SUPPORTED";
 export type FormTrendLabel = "IMPROVING" | "DECLINING" | "STABLE" | "MIXED" | "INSUFFICIENT EVIDENCE";
 export type MoveIntent = "STREAM" | "TWO_WEEK_STREAM" | "LONGER_TERM_ADD" | "WATCH" | "HOLD" | "INSUFFICIENT_EVIDENCE";
 /** The backend's answer to "should I make this move?"; the page never infers one. */
-export type TransactionVerdict = "SUPPORTED_ADD" | "WATCH_ONLY" | "NEAR_TIE" | "DO_NOT_ADD" | "CANNOT_EVALUATE";
+export type TransactionVerdict = "SUPPORTED_ADD" | "WATCH_ONLY" | "NEAR_TIE" | "DO_NOT_ADD" | "CANNOT_EVALUATE"
+  /** V2.2: a model-supported add whose Yahoo transaction eligibility is not CLEAR; never actionable. */
+  | "HYPOTHETICAL_YAHOO_CHECK";
+/** V2.2: the gated (displayed) decision label when transaction_eligibility.state != CLEAR. */
+export type HypotheticalLabel = "HYPOTHETICAL - YAHOO CHECK REQUIRED";
+export type IlState = "CURRENTLY_IL_ELIGIBLE" | "POSSIBLE_IL_HOLDOVER" | "IL_ELIGIBILITY_UNKNOWN" | "ROSTER_DATA_CONFLICT" | "VERIFIED_IL_HOLDOVER";
+/** V2.2: one shared transaction eligibility, read by the board, transactions, replacements and the lineup. */
+export interface TransactionEligibility {
+  state: "CLEAR" | "YAHOO_CHECK_REQUIRED" | "BLOCKED";
+  label?: string;
+  headline?: string;
+  reasons: string[];
+  il_holdovers: { player_id: number; player_name: string; roster_slot: string | null; yahoo_status?: string | null;
+    eligible_positions?: string[]; il_state: IlState; eligibility_source?: string | null }[];
+  /** V2.2.1: one entry per transaction type; absent (older API) means NOT actionable on every surface. */
+  by_transaction_type?: TransactionTypeEligibility[];
+  /** V2.2.1: the fixed owner-observed rule text, set only when the rule is applied to ADD_ONLY. */
+  owner_observed_rule?: string | null;
+  /** Fix round 1: min(open regular spots, weekly adds remaining) while ADD_ONLY rests on the owner rule, else null. */
+  owner_rule_add_limit?: number | null;
+  weekly_adds_remaining?: number | null;
+  weekly_add_limit?: number | null;
+  weekly_adds_state?: string | null;
+}
+export type TransactionTypeName = "ADD_ONLY" | "ADD_DROP" | "MOVE_TO_IL_THEN_ADD";
+export interface TransactionTypeEligibility {
+  transaction_type: TransactionTypeName;
+  capacity: "SUPPORTED" | "REQUIRES_DROP" | "REQUIRES_IL_MOVE" | "NOT_AVAILABLE" | "UNDETERMINED";
+  state: "CLEAR" | "OWNER_OBSERVED_RULE" | "ADDITIONAL_CHECK_REQUIRED" | "BLOCKED";
+  basis: "PERSISTED_EVIDENCE" | "OWNER_OBSERVED_RULE" | "NONE";
+  label?: string;
+  reasons: string[];
+  unverified_checks: string[];
+}
+/** V2.2.1: set on rows whose capacity rests on the owner-observed ADD_ONLY rule (not provider-verified). */
+export type TransactionBasis = "OWNER_OBSERVED_RULE" | null;
 /** One drop's answer from the same gated exact-pair decisions the optimizer uses. */
-export type RosterDecision = "review_replacement" | "watch_replacement" | "keep_on_measured_model" | "unavailable";
+/** V2.2 Guardian r1: "hypothetical_replacement" is the gated "review_replacement" while transaction eligibility is not CLEAR. */
+export type RosterDecision = "review_replacement" | "watch_replacement" | "keep_on_measured_model" | "unavailable" | "hypothetical_replacement";
 export type FormReason = "NO_GAMES_IN_WINDOW" | "GAME_LOGS_MISSING" | "MAPPING_UNRESOLVED" | "DATA_STALE"
   | "SCORING_FIELD_MISSING" | "SCORING_UNSUPPORTED" | "NO_PREVIOUS_SEASON";
 
@@ -266,12 +302,13 @@ export interface OptionPair {
   permanent_drop?: PermanentDropCheck | null;
 }
 export type WaiverSampleLabel = "EXCELLENT" | "GOOD" | "LIMITED" | "VERY LIMITED" | "INSUFFICIENT FOR STRONG RECOMMENDATION" | "NO CURRENT-SEASON EVIDENCE";
-export type WaiverActionType = "ADD_ONLY" | "MOVE_TO_IL_THEN_ADD" | "ADD_DROP" | "WATCH" | "HOLD" | "INSUFFICIENT_EVIDENCE";
+export type WaiverActionType = "ADD_ONLY" | "MOVE_TO_IL_THEN_ADD" | "ADD_DROP" | "WATCH" | "HOLD" | "INSUFFICIENT_EVIDENCE" | "YAHOO_CHECK_REQUIRED";
 export type TransactionShape = "ADD_ONLY" | "MOVE_TO_IL_THEN_ADD" | "ADD_DROP" | "UNDETERMINED";
 export type SlotKind = "starting" | "bench" | "injury" | "unsupported";
 export type QualityState = "available" | "partial" | "missing" | "stale" | "unknown" | "unsupported" | "unavailable";
-export type DecisionSupportClass = "SUPPORTED_ACTION" | "BEST_MEASURED_OPTION" | "WATCH" | "MEASURED" | "POTENTIAL_TARGET" | "UNAVAILABLE";
-export type DecisionSupportState = "SUPPORTED_ACTION" | "BEST_MEASURED_OPTION" | "WATCH" | "POTENTIAL_TARGETS" | "UNAVAILABLE";
+/** V2.2: HYPOTHETICAL_YAHOO_CHECK is the gated SUPPORTED_ACTION while transaction eligibility is not CLEAR; never actionable. */
+export type DecisionSupportClass = "SUPPORTED_ACTION" | "BEST_MEASURED_OPTION" | "WATCH" | "MEASURED" | "POTENTIAL_TARGET" | "UNAVAILABLE" | "HYPOTHETICAL_YAHOO_CHECK";
+export type DecisionSupportState = "SUPPORTED_ACTION" | "BEST_MEASURED_OPTION" | "WATCH" | "POTENTIAL_TARGETS" | "UNAVAILABLE" | "HYPOTHETICAL_YAHOO_CHECK";
 export type AvailabilityClass =
   | "CONFIRMED_FA"
   | "CONFIRMED_WAIVER"
@@ -428,12 +465,16 @@ export interface NeedSummary {
 }
 
 export interface DecisionOption {
+  /** V2.2.1: "OWNER_OBSERVED_RULE" when this ADD_ONLY rests on the owner-observed IL-holdover rule (confirm in Yahoo). */
+  transaction_basis?: TransactionBasis;
   player_id: number;
   player_name: string;
   positions: string | null;
   nba_team: string | null;
   decision_rank: number;
   classification: DecisionSupportClass;
+  /** V2.2: the ungated model class when `classification` is HYPOTHETICAL_YAHOO_CHECK. */
+  model_classification?: DecisionSupportClass | null;
   action_type: WaiverActionType;
   availability: "free_agent" | "waivers" | "unrostered" | "rostered" | "unknown";
   availability_confirmed: boolean;
@@ -540,6 +581,8 @@ export interface RosterAssignment {
   lineup_eligible: boolean;
   injury_note: string | null;
   detail: string;
+  /** V2.2: injury-slot occupants only. */
+  il_state?: IlState | null;
 }
 
 export interface InjuryMoveOption {
@@ -598,6 +641,9 @@ export interface RosterCapacity {
   evidence: WaiverEvidence;
   status_evidence: WaiverEvidence;
   transaction_legality_quality: WaiverEvidence;
+  transaction_eligibility?: TransactionEligibility;
+  /** V2.2.1: R + min(I, M) input M — regular-slot players with fresh status whose saved eligibility lists an injury slot. */
+  il_movable_regular_players?: number | null;
   limitations: string[];
 }
 
@@ -849,6 +895,8 @@ export interface WaiverDrop {
 export type YahooStatusDecisionState = "EXCLUDED" | "UNCERTAIN" | "NO_CURRENT_YAHOO_DESIGNATION" | "UNKNOWN";
 
 export interface WaiverCandidate {
+  /** V2.2.1: "OWNER_OBSERVED_RULE" when this ADD_ONLY rests on the owner-observed IL-holdover rule (confirm in Yahoo). */
+  transaction_basis?: TransactionBasis;
   player_id: number;
   yahoo_player_id: string;
   player_name: string;
@@ -931,7 +979,14 @@ export interface WaiverCandidate {
   components: WaiverComponents;
   overall_score: number | null;
   effective_weights: Record<string, number>;
-  recommended_action: "MUST ADD" | "ADD" | "STREAM" | "WATCH" | "PASS" | "INSUFFICIENT EVIDENCE";
+  recommended_action: "MUST ADD" | "ADD" | "STREAM" | "WATCH" | "PASS" | "INSUFFICIENT EVIDENCE" | HypotheticalLabel;
+  /** V2.2: the ungated model answer when the displayed one is HYPOTHETICAL (never actionable on its own). */
+  model_recommended_action?: "MUST ADD" | "ADD" | "STREAM" | "WATCH" | "PASS" | "INSUFFICIENT EVIDENCE";
+  model_recommended_action_type?: WaiverActionType;
+  model_action_label?: string;
+  model_verdict?: TransactionVerdict;
+  model_verdict_text?: string;
+  model_move_intent?: MoveIntent;
   current_season_games: number;
   evidence_quality: WaiverSampleLabel;
   hold_type: "streamer" | "longer_term_hold" | "undetermined";
@@ -939,6 +994,8 @@ export interface WaiverCandidate {
   best_drop_options: WaiverDrop[];
   net_improvement: number | null;
   roster_decision: RosterDecision;
+  /** Guardian r1: the ungated model roster decision when `roster_decision` is hypothetical_replacement. */
+  model_roster_decision?: RosterDecision | null;
   reasons: string[];
   limitations: string[];
   data_quality: Record<string, WaiverEvidence>;
@@ -968,10 +1025,16 @@ export interface WaiverCandidate {
 }
 
 export interface FillRecommendation {
+  /** V2.2.1: "OWNER_OBSERVED_RULE" when this ADD_ONLY rests on the owner-observed IL-holdover rule (confirm in Yahoo). */
+  transaction_basis?: TransactionBasis;
   step: number;
   action_type: WaiverActionType;
   label: string;
   decision: WaiverCandidate["recommended_action"];
+  /** V2.2.1: the ungated model action, label and decision (set when the fill is gated or rests on the owner rule). */
+  model_action_type?: WaiverActionType | null;
+  model_label?: string | null;
+  model_decision?: WaiverCandidate["recommended_action"] | null;
   add_player: WaiverCandidate;
   target_roster_position: string | null;
   fills_needs: string[];
@@ -998,6 +1061,10 @@ export interface DropSummary {
   drop_player_name: string;
   decision: RosterDecision;
   result: string;
+  model_result?: string;
+  model_headline?: string;
+  /** Guardian r1: the ungated model decision when `decision` is hypothetical_replacement. */
+  model_decision?: RosterDecision | null;
   headline: string;
   best_valid_replacement_id: number | null;
   watch_candidate_id: number | null;
@@ -1005,6 +1072,8 @@ export interface DropSummary {
 }
 
 export interface WaiverBoard {
+  /** V2.2.1: "OWNER_OBSERVED_RULE" when this ADD_ONLY rests on the owner-observed IL-holdover rule (confirm in Yahoo). */
+  transaction_basis?: TransactionBasis;
   league_key: string;
   team_key: string;
   team_name: string | null;
@@ -1014,8 +1083,14 @@ export interface WaiverBoard {
   weights: Record<string, number>;
   best_overall_available_id: number | null;
   best_add_for_team_id: number | null;
+  transaction_eligibility?: TransactionEligibility;
+  model_recommended_action_type?: WaiverActionType;
   /** On a full roster: the supported pair's drop, always the optimizer's best transaction. */
   best_drop_for_team_id?: number | null;
+  /** Guardian r1: model-level best pair ids, always set; best_* above are null while eligibility is not CLEAR.
+   * Model-level only: never use these to present a move as actionable. */
+  model_best_add_for_team_id?: number | null;
+  model_best_drop_for_team_id?: number | null;
   team_needs: string[];
   roster: WaiverCandidate[];
   selected_drop_player_id: number | null;
@@ -1062,19 +1137,26 @@ export interface SwapAnalysis {
   drop_player: WaiverCandidate;
   mode: WaiverMode;
   decision: WaiverCandidate["recommended_action"];
+  model_decision?: WaiverCandidate["recommended_action"];
   comparison: WaiverDrop;
   reasons: string[];
   limitations: string[];
 }
 
 export interface TransactionAnalysis {
+  /** V2.2.1: "OWNER_OBSERVED_RULE" when this ADD_ONLY rests on the owner-observed IL-holdover rule (confirm in Yahoo). */
+  transaction_basis?: TransactionBasis;
   league_key: string;
   team_key: string;
   team_name: string | null;
   mode: WaiverMode;
   generated_at: string;
   model_version: string;
-  decision: "MUST ADD" | "ADD" | "STREAM" | "HOLD" | "INSUFFICIENT EVIDENCE";
+  decision: "MUST ADD" | "ADD" | "STREAM" | "HOLD" | "INSUFFICIENT EVIDENCE" | HypotheticalLabel;
+  model_decision?: "MUST ADD" | "ADD" | "STREAM" | "HOLD" | "INSUFFICIENT EVIDENCE";
+  model_recommended_action_type?: WaiverActionType;
+  model_action_label?: string;
+  transaction_eligibility?: TransactionEligibility;
   decision_reasons: string[];
   best_transaction: SwapAnalysis | null;
   top_supported_transactions: SwapAnalysis[];

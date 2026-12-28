@@ -27,10 +27,13 @@ the ranking value every Waiver Center surface uses. `production` stays the singl
 
 from __future__ import annotations
 
+import math
+import statistics
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from statistics import mean
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Iterator, Protocol
 
 from app.core.numeric import numeric_value
 from app.features.waivers.contracts import Mode, ProductionBucket, RankingEvidence, ValueEvidence
@@ -137,10 +140,42 @@ class SeasonStatsEvidence(Protocol):
     imported_at: datetime
 
 
+class FreshnessValidity:
+    """V2.2.1 (context cache): the earliest instant at which any recorded "available" freshness label turns stale."""
+
+    def __init__(self) -> None:
+        self.valid_until: datetime | None = None
+
+    def record(self, boundary: datetime) -> None:
+        if self.valid_until is None or boundary < self.valid_until:
+            self.valid_until = boundary
+
+
+_FRESHNESS_VALIDITY: ContextVar[FreshnessValidity | None] = ContextVar("waiver_freshness_validity", default=None)
+
+
+@contextmanager
+def freshness_validity() -> Iterator[FreshnessValidity]:
+    """Record, for the enclosed computation, when its first "available" freshness label would flip to "stale", so a
+    cached context is never reused past that instant (stale evidence is never presented as fresh)."""
+    validity = FreshnessValidity()
+    token = _FRESHNESS_VALIDITY.set(validity)
+    try:
+        yield validity
+    finally:
+        _FRESHNESS_VALIDITY.reset(token)
+
+
 def freshness(as_of: datetime | None, now: datetime, days: int = 1) -> str:
     if as_of is None:
         return "missing"
-    return "stale" if now - as_of > timedelta(days=days) else "available"
+    boundary = as_of + timedelta(days=days)
+    if now > boundary:
+        return "stale"
+    validity = _FRESHNESS_VALIDITY.get()
+    if validity is not None:
+        validity.record(boundary)
+    return "available"
 
 
 def production(stats: dict[str, float], fields: dict[str, float] | None) -> float | None:
@@ -153,11 +188,46 @@ def numeric_stats(payload: dict[str, Any]) -> dict[str, float]:
     return {key: number for key, value in payload.items() if (number := numeric_value(value)) is not None}
 
 
+def _ratio_mean(values: list[float], count: int) -> float:
+    """exact sum(values) / count rounded once: every finite float is m / 2**k (float.as_integer_ratio), so scaling to
+    the largest denominator 2**K gives an exact integer total T, and int / int true division is correctly rounded."""
+    ratios = [value.as_integer_ratio() for value in values]
+    shift = max(den.bit_length() for _num, den in ratios) - 1
+    total = sum(num << (shift - (den.bit_length() - 1)) for num, den in ratios)
+    return total / ((1 << shift) * count)
+
+
+def exact_mean(values: list[float]) -> float:
+    """Bit-identical to statistics.mean for a non-empty list of floats, without per-value Fraction arithmetic.
+
+    V2.2.1 fix 1 (Guardian 1): statistics.mean returns the exact rational sum / n rounded ONCE to the nearest float
+    (an exact zero is +0.0). fsum/n rounds twice, so it is not used as the answer. Instead the exact sum is split into
+    two floats: s = fsum(values) (correctly rounded) and e = fsum(values + [-s]); when fsum(values + [-s, -e]) == 0
+    the exact sum equals s + e exactly (a non-zero exact sum of floats is at least the smallest subnormal, so it never
+    rounds to 0), and the single correctly rounded division is done on those two terms by _ratio_mean. Otherwise (e not
+    representable, intermediate overflow) _ratio_mean runs on all values; non-finite inputs use statistics.mean itself.
+    """
+    count = len(values)
+    try:
+        total = math.fsum(values)
+        if math.isfinite(total):
+            residual = math.fsum([*values, -total])
+            if math.fsum([*values, -total, -residual]) == 0.0:
+                return _ratio_mean([total, residual], count)
+    except OverflowError:
+        pass
+    if not all(math.isfinite(value) for value in values):
+        return statistics.mean(values)
+    return _ratio_mean(values, count)
+
+
 def log_average(logs: Sequence[GameLogEvidence]) -> dict[str, float]:
     if not logs:
         return {}
     fields = set.intersection(*(set(numeric_stats(row.stats_payload)) for row in logs))
-    return {field: mean(float(row.stats_payload[field]) for row in logs) for field in fields}
+    # V2.2.1: exact_mean is bit-identical to the original statistics.mean (correctly rounded) and avoids its per-value
+    # Fraction arithmetic, the hottest frame of load_context (PERF-02, Guardian fix 1).
+    return {field: exact_mean([float(row.stats_payload[field]) for row in logs]) for field in fields}
 
 
 @dataclass(frozen=True)

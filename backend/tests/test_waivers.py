@@ -1836,6 +1836,14 @@ def test_phase3_evidence_consistent_and_bulk_derived_before_pair_expansion(persi
         assert board_calls >= len(selected["roster"]) + len(selected["candidates"])
         calls.clear()
         sql.clear()
+        # V2.2.1: a second heavy read reuses the cached context (no evidence is re-derived, one fingerprint SELECT);
+        # with the cache cleared, an uncached build is bulk-derived exactly like the board's.
+        assert persisted.client.get("/api/v1/waivers/transactions").status_code == 200
+        assert calls == [] and 0 < len(sql) < board_queries
+        from app.features.waivers import context_cache
+        context_cache.CACHE.clear()
+        calls.clear()
+        sql.clear()
         response = persisted.client.get("/api/v1/waivers/transactions")
         assert response.status_code == 200
         transactions = response.json()
@@ -2656,7 +2664,26 @@ def test_roster_statuses_drive_lineup_eligibility_without_inventing_health():
     assert ctx.team_needs.unknown_status_player_ids == [3]
 
 
-@pytest.mark.parametrize("case", ["missing_assignment", "stale_roster", "overfilled", "healthy_in_il"])
+def test_healthy_player_in_il_is_a_possible_holdover_never_an_actionable_open_spot():
+    # V2.2 B1: an injury-slot occupant without IL eligibility is a POSSIBLE_IL_HOLDOVER, not a roster conflict.
+    # Pair analysis runs, but nothing is actionable until Yahoo transaction eligibility is verified.
+    roster = [evidence_player(1, "PG", 70, rostered=True), evidence_player(2, "C", 60, rostered=True)]
+    ctx = roster_ctx(roster, [evidence_player(11, "C", 90)], slots_of(PG=1, C=1, BN=1, IL=1), {1: "PG", 2: "IL"},
+        eligible={2: ["C", "UTIL"]})
+    capacity = ctx.roster_capacity
+    assert capacity.state == "available" and capacity.blockers == []
+    assert {row.player_id: row.il_state for row in capacity.assignments}[2] == "POSSIBLE_IL_HOLDOVER"
+    assert capacity.transaction_eligibility.state == "YAHOO_CHECK_REQUIRED"
+    analysis = analyze_transactions(ctx)
+    assert analysis.transaction_eligibility.state == "YAHOO_CHECK_REQUIRED"
+    assert analysis.decision not in {"ADD", "STREAM", "MUST ADD"}
+    assert analysis.recommended_action_type not in {"ADD_ONLY", "MOVE_TO_IL_THEN_ADD", "ADD_DROP"}
+    for fill in analysis.add_only_recommendations:
+        assert fill.action_type not in {"ADD_ONLY", "MOVE_TO_IL_THEN_ADD", "ADD_DROP"}
+        assert fill.add_player.recommended_action not in {"ADD", "STREAM", "MUST ADD"}
+
+
+@pytest.mark.parametrize("case", ["missing_assignment", "stale_roster", "overfilled"])
 def test_stale_missing_or_conflicting_roster_slots_never_create_a_false_open_spot(case):
     roster = [evidence_player(1, "PG", 70, rostered=True), evidence_player(2, "C", 60, rostered=True)]
     positions = slots_of(PG=1, C=1, BN=1, IL=1)
@@ -2666,15 +2693,12 @@ def test_stale_missing_or_conflicting_roster_slots_never_create_a_false_open_spo
         assignments = {1: "PG"}
     elif case == "overfilled":
         assignments = {1: "PG", 2: "PG"}
-    elif case == "healthy_in_il":
-        assignments = {1: "PG", 2: "IL"}
-        eligible = {2: ["C", "UTIL"]}
     ctx = roster_ctx(roster, [evidence_player(11, "C", 90)], positions, assignments, eligible=eligible,
         roster_state="stale" if case == "stale_roster" else "available")
     capacity = ctx.roster_capacity
     assert capacity.transaction_shape == "UNDETERMINED"
     assert capacity.state == {"missing_assignment": "missing", "stale_roster": "stale",
-        "overfilled": "conflicting", "healthy_in_il": "conflicting"}[case]
+        "overfilled": "conflicting"}[case]
     assert capacity.no_drop_additions_available is None and capacity.requires_drop is None
     assert capacity.move_to_injury_slot_options == []
     if case == "missing_assignment":

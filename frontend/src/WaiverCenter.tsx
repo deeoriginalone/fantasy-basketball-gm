@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentType, type RefObject, createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "./api";
 import type {
@@ -27,6 +27,7 @@ import type {
   SwapAnalysis,
   TeamNeed,
   TransactionAnalysis,
+  TransactionEligibility,
   TransactionVerdict,
   WaiverActionType,
   WaiverBoard,
@@ -39,6 +40,8 @@ import type {
   WaiverRefreshStatus,
   WaiverSampleLabel,
 } from "./waiverTypes";
+import { OWNER_BASIS, WEEKLY_LIMIT_TEXT, displayVerdict, eligibilityOf, ilNotice, ownerRuleCount, rowChip, transactionClear, transactionStatusStrip, typeStatus, weeklyLimitReached }
+  from "./transactionEligibility.js";
 
 const CURRENT_WAIVER_MODEL_VERSION = "waiver-exact-pair-delta-phase10";
 // Only these Yahoo availability classes may back a supported move or a featured recommendation.
@@ -194,7 +197,7 @@ function CoverageSummary({ board }: { board: WaiverBoard }) {
         {gaps.length
           ? <ul>{gaps.map((gap) => <li key={`${gap.category}-${gap.field}`}><strong>{gap.field}: {gap.count}/{gap.total} ({gap.percentage.toFixed(1)}%).</strong> {gap.reason}</li>)}</ul>
           : <p>{category === "NEW SOURCE REQUIRED"
-            ? "No additional source is selected: current evidence and verified source terms did not establish a suitable free/legal replacement."
+            ? "No additional source is selected: current evidence and verified source terms did not establish a suitable free, licensed replacement."
             : "No persisted gap is currently counted in this category."}</p>}
       </section>;
     })}
@@ -304,6 +307,7 @@ const ACTION_TEXT: Record<WaiverActionType, string> = {
   WATCH: "WATCH",
   HOLD: "HOLD",
   INSUFFICIENT_EVIDENCE: "INSUFFICIENT EVIDENCE",
+  YAHOO_CHECK_REQUIRED: "HYPOTHETICAL - YAHOO CHECK REQUIRED",
 };
 
 const SHAPE_TEXT: Record<RosterCapacity["transaction_shape"], string> = {
@@ -327,6 +331,7 @@ const CLASS_TEXT: Record<DecisionSupportClass, string> = {
   MEASURED: "MEASURED",
   POTENTIAL_TARGET: "POTENTIAL TARGET",
   UNAVAILABLE: "NOT COMPARABLE",
+  HYPOTHETICAL_YAHOO_CHECK: "HYPOTHETICAL - YAHOO CHECK REQUIRED",
 };
 
 const STATE_TEXT: Record<QualityState, string> = {
@@ -345,8 +350,12 @@ function actionOf(candidate: WaiverCandidate): WaiverActionType {
   return candidate.recommended_action_type ?? "INSUFFICIENT_EVIDENCE";
 }
 
-function ActionBadge({ action }: { action: WaiverActionType }) {
-  return <span className={`waiver-action is-${action.toLowerCase()}`}>{ACTION_TEXT[action]}</span>;
+const ACTIONABLE_TYPES: WaiverActionType[] = ["ADD_ONLY", "MOVE_TO_IL_THEN_ADD", "ADD_DROP"];
+
+/** QA D-02: under a non-CLEAR transaction eligibility an actionable type reads "HYPOTHETICAL <type>", never bare. */
+function ActionBadge({ action, hypothetical = false }: { action: WaiverActionType; hypothetical?: boolean }) {
+  const text = hypothetical && ACTIONABLE_TYPES.includes(action) ? `HYPOTHETICAL ${ACTION_TEXT[action]}` : ACTION_TEXT[action];
+  return <span className={`waiver-action is-${action.toLowerCase()}`}>{text}</span>;
 }
 
 export function decisionText(option: DecisionOption): string {
@@ -400,12 +409,105 @@ function indexNet(value: number | null | undefined): string {
 const VERDICT_TEXT: Record<TransactionVerdict, string> = {
   SUPPORTED_ADD: "SUPPORTED ADD", WATCH_ONLY: "WATCH ONLY", NEAR_TIE: "NEAR TIE — NO STRONG PREFERENCE",
   DO_NOT_ADD: "DO NOT ADD", CANNOT_EVALUATE: "CANNOT EVALUATE",
+  HYPOTHETICAL_YAHOO_CHECK: "HYPOTHETICAL - YAHOO CHECK REQUIRED",
 };
 
+/** V2.2 D-06: the main status is the gated verdict; the ungated model verdict is only this secondary line. */
+const MODEL_SUPPORTED_HEADLINE = "Model-supported comparison; Yahoo transaction eligibility is not verified.";
+const isHypothetical = (candidate: Pick<WaiverCandidate, "verdict">) => candidate.verdict === "HYPOTHETICAL_YAHOO_CHECK";
+const BEST_HYPOTHETICAL_KICKER = "Best hypothetical — confirm in Yahoo";
+
+/** Guardian r1 MINOR-3 / V2.2.1 N1: only a full CLEAR (top level AND every reported transaction type) makes a move
+ * currently actionable; an absent value or absent per-type entries fail closed. */
+export function eligibilityClear(eligibility: TransactionEligibility | null | undefined): boolean {
+  return transactionClear(eligibility);
+}
+
+/**
+ * V2.2.1 (N1 on every surface): the eligibility in scope for every VerdictBadge. Each exported section scopes its own
+ * board's eligibility; the default (no scope) is null, which fails closed (a SUPPORTED ADD shows as HYPOTHETICAL).
+ */
+const EligibilityScope = createContext<TransactionEligibility | null>(null);
+/** Fix round 1 (Guardian 7): distinct owner-rule ADD ONLY rows on the active board (alternatives note / chip). */
+const OwnerRuleRows = createContext<number>(0);
+
+/** `pick` returning undefined inherits the enclosing scope (e.g. a dialog's impact without capacity); null fails closed. */
+function scoped<P extends object>(Inner: ComponentType<P>, pick: (props: P) => TransactionEligibility | null | undefined) {
+  return function Scoped(props: P) {
+    const outer = useContext(EligibilityScope);
+    const own = pick(props);
+    return <EligibilityScope.Provider value={own === undefined ? outer : own}><Inner {...props} /></EligibilityScope.Provider>;
+  };
+}
+
+const OWNER_KICKER = "ADD ONLY — owner-observed rule; confirm in Yahoo";
+
+/** The main-status verdict: a SUPPORTED ADD is shown as HYPOTHETICAL when eligibility is not CLEAR (fail closed). */
+function shownVerdict(candidate: Pick<WaiverCandidate, "verdict">, hypothetical: boolean): TransactionVerdict | null | undefined {
+  return hypothetical && candidate.verdict === "SUPPORTED_ADD" ? "HYPOTHETICAL_YAHOO_CHECK" : candidate.verdict;
+}
+
+function ModelLine({ candidate, hypothetical = false }: { candidate: Pick<WaiverCandidate, "verdict" | "model_verdict">; hypothetical?: boolean }) {
+  const model = candidate.model_verdict ?? (hypothetical && candidate.verdict === "SUPPORTED_ADD" ? candidate.verdict : null);
+  if (!model || model === shownVerdict(candidate, hypothetical)) return null;
+  return <p className="waiver-model-line">{MODEL_SUPPORTED_HEADLINE} Underlying model verdict: {VERDICT_TEXT[model] ?? model}</p>;
+}
+
+function UserActionLine({ candidate, hypothetical = false }: { candidate: Pick<WaiverCandidate, "verdict">; hypothetical?: boolean }) {
+  // Fix round 1 (Guardian 5): a verified exhausted weekly limit is BLOCKED, not an unverified hypothetical.
+  const limited = weeklyLimitReached(useContext(EligibilityScope));
+  if (limited && (hypothetical || isHypothetical(candidate))) {
+    return <p className="waiver-user-action">{WEEKLY_LIMIT_TEXT} — no add is actionable until Yahoo&apos;s weekly adds reset</p>;
+  }
+  return hypothetical || isHypothetical(candidate)
+    ? <p className="waiver-user-action">YAHOO CHECK REQUIRED — confirm this transaction in Yahoo (possible IL holdover); not actionable here yet</p>
+    : <p className="waiver-user-action">CONFIRM IN YAHOO BEFORE ACTING</p>;
+}
+
+/** V2.2.1: the per-type strip (ADD ONLY / ADD + DROP / MOVE TO IL THEN ADD) with weekly adds, from the SAME object. */
+function TransactionStrip({ eligibility }: { eligibility: TransactionEligibility | null | undefined }) {
+  const strip = transactionStatusStrip(eligibility, useContext(OwnerRuleRows));
+  return <div className="wpm-transaction-strip" data-testid="waiver-transaction-strip" aria-label="Transaction status by type">
+    <ul>{strip.entries.map((entry) => <li key={entry.type} className={`is-${entry.state.toLowerCase()}`} data-type={entry.type} data-state={entry.state}>
+      <strong>{entry.label} status</strong> — {entry.state_text} · {entry.capacity_text}</li>)}
+      <li data-type="WEEKLY_ADDS">{strip.weeklyAdds}</li></ul>
+    {strip.ownerNote && <p className="wpm-owner-note" data-testid="waiver-owner-alternatives" role="note">{strip.ownerNote}</p>}
+  </div>;
+}
+
+/** V2.2: one banner when the shared transaction eligibility is not CLEAR. Guardian r1 MINOR-3: an absent value
+ * (older API) fails closed like the Matchup page: NOT REPORTED, and every move is shown as hypothetical. V2.2.1: the
+ * owner-observed rule text appears here once, only when the backend applied it. */
+function WaiverEligibilityBanner({ eligibility }: { eligibility: TransactionEligibility | null | undefined }) {
+  const notice = ilNotice(eligibility);
+  if (!notice) return null;
+  const ownerRule = notice.ownerRule;
+  const reasons = eligibility?.reasons ?? [];
+  return <div className="notice notice-warning wpm-eligibility-banner" data-testid="waiver-eligibility-banner" data-state={eligibility?.state ?? "NOT_REPORTED"}>
+    <p><strong>{weeklyLimitReached(eligibility) ? WEEKLY_LIMIT_TEXT : "HYPOTHETICAL - YAHOO CONFIRMATION REQUIRED"}</strong> — {notice.summary} {eligibility ? "" : MODEL_SUPPORTED_HEADLINE}</p>
+    {ownerRule && <p className="wpm-owner-rule" data-testid="waiver-owner-rule">{ownerRule}</p>}
+    {eligibility && <details><summary>Why Yahoo confirmation is required ({reasons.length} reason(s))</summary>
+      <ul>{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+    </details>}
+  </div>;
+}
+
+const CHIP_TYPES = new Set(["ADD_ONLY", "ADD_DROP", "MOVE_TO_IL_THEN_ADD"]);
+/** V2.2.1: a short per-row transaction-type chip (never the long blocker); nothing under a full CLEAR. */
+function TypeChip({ type }: { type: string | null | undefined }) {
+  const eligibility = useContext(EligibilityScope);
+  if (!type || !CHIP_TYPES.has(type) || transactionClear(eligibility)) return null;
+  return <> <span className="wpm-type-chip" data-testid="waiver-type-chip">{rowChip(eligibility, type)}</span></>;
+}
+
 /** The backend verdict; WATCH, DO NOT ADD and NEAR TIE never share the supported-add styling. */
-function VerdictBadge({ verdict }: { verdict: TransactionVerdict | null | undefined }) {
-  const value = verdict ?? "CANNOT_EVALUATE";
-  return <span className={`waiver-verdict is-${value.toLowerCase()}`}>{VERDICT_TEXT[value]}</span>;
+function VerdictBadge({ verdict, basis = null }: { verdict: TransactionVerdict | null | undefined; basis?: string | null }) {
+  // V2.2.1: one shared display rule; SUPPORTED ADD only under a full CLEAR, an owner-rule row shows its own chip.
+  const eligibility = useContext(EligibilityScope);
+  // Fix round 1 (Guardian 7): owner-rule rows beyond min(R, adds remaining) are alternatives.
+  const alternative = transactionStatusStrip(eligibility, useContext(OwnerRuleRows)).alternative;
+  const shown = displayVerdict(verdict, basis, eligibility, { alternative });
+  return <span className={`waiver-verdict is-${shown.code.toLowerCase()}`}>{shown.text}</span>;
 }
 
 /** Every evidence label with its dimension, so labels from different systems are never shown unlabeled together. */
@@ -685,7 +787,7 @@ function OptionCard({ option, mode, fullRoster, onDetails }: { option: DecisionO
   const verdict = option.verdict ?? "CANNOT_EVALUATE";
   const sample = tinySample(option.current_season_games);
   return <div className={`waiver-option is-${verdict.toLowerCase()}`}>
-    <p className="waiver-option-head"><strong className="waiver-option-name">{option.player_name}</strong> <span>{positionText(option.positions)}</span> <VerdictBadge verdict={verdict} /> <AvailabilityBadge option={option} /></p>
+    <p className="waiver-option-head"><strong className="waiver-option-name">{option.player_name}</strong> <span>{positionText(option.positions)}</span> <VerdictBadge verdict={verdict} basis={option.transaction_basis} /><TypeChip type={option.action_type} /> <AvailabilityBadge option={option} /></p>
     <p className="waiver-option-headline">{option.headline || option.verdict_text || option.reason}</p>
     {option.reason && option.reason !== option.headline && <p className="waiver-option-reason"><strong>Why listed:</strong> {option.reason}</p>}
     {sample && <p className="waiver-sample-alert">{sample}</p>}
@@ -918,10 +1020,13 @@ export function TeamSituation({ board }: { board: WaiverBoard }) {
   </section>;
 }
 
-function MoveCard({ fill, mode, kicker, onAnalyze }: {
+function MoveCard({ fill, mode, kicker, hypothetical: forced = false, owner = false, onAnalyze }: {
   fill: FillRecommendation;
   mode: WaiverMode;
   kicker: string;
+  hypothetical?: boolean;
+  /** V2.2.1: an ADD ONLY whose capacity rests on the owner-observed IL-holdover rule (never plain SUPPORTED ADD). */
+  owner?: boolean;
   onAnalyze: (fill: FillRecommendation) => void;
 }) {
   const player = fill.add_player;
@@ -929,12 +1034,15 @@ function MoveCard({ fill, mode, kicker, onAnalyze }: {
   const target = fill.target_roster_position;
   const explanation = fill.comparison?.explanation ?? null;
   const warnings = (player.evidence_blockers ?? []).length ? player.evidence_blockers ?? [] : sampleRisk(player).slice(0, 3);
-  return <article className="waiver-move-card is-supported">
+  const hypothetical = forced || isHypothetical(player);
+  return <article className={`waiver-move-card ${hypothetical ? "is-hypothetical" : owner ? "is-owner-rule" : "is-supported"}`}
+    data-transaction-basis={owner ? OWNER_BASIS : undefined}>
     <header>
       <p className="waiver-kicker">{kicker}</p>
-      <div className="waiver-badges"><ActionBadge action={fill.action_type} /><IntentBadge intent={player.move_intent} /> <VerdictBadge verdict={player.verdict} /></div>
+      <div className="waiver-badges"><ActionBadge action={fill.action_type} hypothetical={hypothetical} /><IntentBadge intent={player.move_intent} /> <VerdictBadge verdict={shownVerdict(player, hypothetical)} basis={owner ? OWNER_BASIS : player.transaction_basis} /></div>
       <h3 className="waiver-move-player">{player.player_name}</h3>
       <p className="waiver-move-meta">{positionText(player.position)} · {player.nba_team ?? "NBA team unknown"}</p>
+      <ModelLine candidate={player} hypothetical={hypothetical} />
       <CandidateAvailability candidate={player} />
     </header>
     {move && <ol className="waiver-steps">
@@ -962,15 +1070,18 @@ function MoveCard({ fill, mode, kicker, onAnalyze }: {
       <LevelsNote comparison={fill.comparison} />
     </details>
     <EvidenceDimensions dimensions={player.evidence_dimensions} />
-    <p className="waiver-user-action">CONFIRM IN YAHOO BEFORE ACTING</p>
+    {owner
+      ? <p className="waiver-user-action">OWNER-OBSERVED RULE — the open regular spot is counted while the IL holdover stays; not provider-verified, confirm in Yahoo before acting</p>
+      : <UserActionLine candidate={player} hypothetical={hypothetical} />}
     <button className="button button-primary" onClick={() => onAnalyze(fill)}>View details: {player.player_name}</button>
   </article>;
 }
 
-function PairCard({ swap, mode, capacity, onAnalyze }: {
+function PairCard({ swap, mode, capacity, hypothetical: forced = false, onAnalyze }: {
   swap: SwapAnalysis;
   mode: WaiverMode;
   capacity: RosterCapacity | null | undefined;
+  hypothetical?: boolean;
   onAnalyze: (swap: SwapAnalysis) => void;
 }) {
   const add = swap.add_player;
@@ -979,12 +1090,15 @@ function PairCard({ swap, mode, capacity, onAnalyze }: {
   const addValue = explanation?.add_production.value;
   const dropValue = explanation?.drop_production?.value;
   const slots = swap.comparison;
-  return <article className="waiver-move-card is-supported">
+  const hypothetical = forced || isHypothetical(add);
+  const decision = hypothetical && ["ADD", "STREAM", "MUST ADD"].includes(swap.decision) ? "HYPOTHETICAL - YAHOO CHECK REQUIRED" : swap.decision;
+  return <article className={`waiver-move-card ${hypothetical ? "is-hypothetical" : "is-supported"}`}>
     <header>
-      <p className="waiver-kicker">Best move now</p>
-      <div className="waiver-badges"><ActionBadge action="ADD_DROP" /><IntentBadge intent={add.move_intent} /> <VerdictBadge verdict={add.verdict} /></div>
+      <p className="waiver-kicker">{hypothetical ? BEST_HYPOTHETICAL_KICKER : "Best move now"}</p>
+      <div className="waiver-badges"><ActionBadge action="ADD_DROP" hypothetical={hypothetical} /><IntentBadge intent={add.move_intent} /> <VerdictBadge verdict={shownVerdict(add, hypothetical)} /></div>
       <h3 className="waiver-move-player">ADD: {add.player_name}</h3>
-      <p className="waiver-move-drop">DROP: <strong>{drop.player_name}</strong> · Decision: {swap.decision}</p>
+      <p className="waiver-move-drop">DROP: <strong>{drop.player_name}</strong> · Decision: {decision}</p>
+      <ModelLine candidate={add} hypothetical={hypothetical} />
       <CandidateAvailability candidate={add} />
     </header>
     <dl className="waiver-move-facts">
@@ -1015,7 +1129,7 @@ function PairCard({ swap, mode, capacity, onAnalyze }: {
       <RoleEvidence candidate={add} />
     </details>
     <EvidenceDimensions dimensions={add.evidence_dimensions} />
-    <p className="waiver-user-action">CONFIRM IN YAHOO BEFORE ACTING</p>
+    <UserActionLine candidate={add} hypothetical={hypothetical} />
     <button className="button button-primary" onClick={() => onAnalyze(swap)}>View details: ADD {add.player_name} / DROP {drop.player_name}</button>
   </article>;
 }
@@ -1058,7 +1172,7 @@ function MeasuredCard({ option, mode, kicker, fullRoster, onDetails }: {
   </article>;
 }
 
-export function OtherGoodOptions({ board, analysis, onDetails, onAnalyzePair }: {
+function OtherGoodOptionsView({ board, analysis, onDetails, onAnalyzePair }: {
   board: WaiverBoard;
   analysis: TransactionAnalysis | null;
   onDetails: (option: DecisionOption) => void;
@@ -1076,16 +1190,16 @@ export function OtherGoodOptions({ board, analysis, onDetails, onAnalyzePair }: 
   // Featured options must be eligible with confirmed availability; unconfirmed players are only potential targets.
   const check = featuredCheck(board);
   const withheld: { name: string; reason: string }[] = [];
-  const allowed = (option: DecisionOption) => {
+  const featuredOk = (option: DecisionOption) => {
     const reason = check(option.player_id, option.availability_classification);
     if (reason) withheld.push({ name: option.player_name, reason });
     return reason === null;
   };
   const groupOptions = new Map(support.groups.map((group) => {
     const candidate = group.player_id != null ? byId.get(group.player_id) : undefined;
-    return [group.key, candidate && allowed(candidate) ? candidate : undefined];
+    return [group.key, candidate && featuredOk(candidate) ? candidate : undefined];
   }));
-  const watch = pick(support.watch_ids).filter(allowed);
+  const watch = pick(support.watch_ids).filter(featuredOk);
   const potential = pick(support.potential_target_ids).filter((option) => option.classification === "POTENTIAL_TARGET"
     && option.availability_classification != null && CHECKABLE_AVAILABILITY.has(option.availability_classification));
   const unverified = support.availability_state !== "available";
@@ -1135,7 +1249,7 @@ function ReplacementCard({ candidate, rank, onAnalyze }: {
   const risks = sampleRisk(candidate);
   return <article className={`waiver-replacement-card is-${(candidate.verdict ?? "CANNOT_EVALUATE").toLowerCase()}`}>
     <header><div><p className="waiver-kicker">Replacement option {rank}</p><h4>{candidate.player_name}</h4></div>
-      <VerdictBadge verdict={candidate.verdict} /></header>
+      <VerdictBadge verdict={candidate.verdict} basis={candidate.transaction_basis} /><TypeChip type="ADD_DROP" /></header>
     <p>{candidate.position ?? "Position unknown"} · {candidate.nba_team ?? "NBA team unknown"} · Yahoo status: {yahooStatusText(candidate)}</p>
     <p className="waiver-option-headline">{candidate.verdict_text || candidate.action_label}</p>
     {candidate.action_label && <p><ActionBadge action={actionOf(candidate)} /> {candidate.action_label}</p>}
@@ -1179,15 +1293,23 @@ function ReplacementCard({ candidate, rank, onAnalyze }: {
 // Derived from the same gated exact-pair decisions the optimizer uses.
 const ROSTER_DECISION_TEXT: Record<WaiverCandidate["roster_decision"], string> = {
   review_replacement: "Supported replacement exists",
+  hypothetical_replacement: "Model-supported replacement; Yahoo transaction eligibility is not verified",
   watch_replacement: "Watch only: positive but unsupported replacements",
   keep_on_measured_model: "Keep: no supported replacement",
   unavailable: "Cannot evaluate: no measured comparison",
 };
 
-function RosterPicker({ roster, selectedId, onSelect }: {
+/** The gated roster decision; fails closed (hypothetical) when transaction eligibility is not CLEAR or absent. */
+function rosterDecisionText(decision: WaiverCandidate["roster_decision"], clear: boolean): string {
+  const shown: WaiverCandidate["roster_decision"] = !clear && decision === "review_replacement" ? "hypothetical_replacement" : decision;
+  return ROSTER_DECISION_TEXT[shown] ?? label(shown);
+}
+
+function RosterPicker({ roster, selectedId, onSelect, clear }: {
   roster: WaiverCandidate[];
   selectedId: number | null;
   onSelect: (id: number) => void;
+  clear: boolean;
 }) {
   const [search, setSearch] = useState("");
   const matchingRoster = roster.filter((candidate) =>
@@ -1203,7 +1325,7 @@ function RosterPicker({ roster, selectedId, onSelect }: {
       {matchingRoster.map((candidate) => <label className={`waiver-roster-card${candidate.player_id === selectedId ? " is-selected" : ""}`} key={candidate.player_id}>
         <input type="radio" name="selected-drop" value={candidate.player_id} checked={candidate.player_id === selectedId} onChange={() => onSelect(candidate.player_id)} />
         <span className="waiver-roster-main"><strong>{candidate.player_name}</strong><span>{candidate.position ?? "Position unknown"} · {yahooStatusText(candidate)} · {candidate.schedule.games_remaining ?? "?"} schedule games</span></span>
-        <span className="waiver-roster-evidence">{ROSTER_DECISION_TEXT[candidate.roster_decision] ?? label(candidate.roster_decision)}<br />Recent {number(candidate.recent.value)} fantasy PPG · {candidate.recent.games} games<br />Season Evidence {number(candidate.ros.value)} fantasy PPG · {candidate.ros.games} games</span>
+        <span className="waiver-roster-evidence">{rosterDecisionText(candidate.roster_decision, clear)}<br />Recent {number(candidate.recent.value)} fantasy PPG · {candidate.recent.games} games<br />Season Evidence {number(candidate.ros.value)} fantasy PPG · {candidate.ros.games} games</span>
       </label>)}
     </fieldset>
   </>;
@@ -1211,7 +1333,7 @@ function RosterPicker({ roster, selectedId, onSelect }: {
 
 /** The backend's answer for the exact selected drop. Players are only looked up by ID: the page never ranks or
  * promotes a card itself, and a missing or inconsistent answer names nobody. */
-export function SelectedDropAnswer({ board, selectedDropId, onAnalyze }: {
+function SelectedDropAnswerView({ board, selectedDropId, onAnalyze }: {
   board: WaiverBoard;
   selectedDropId: number | null;
   onAnalyze: (id: number) => void;
@@ -1222,14 +1344,16 @@ export function SelectedDropAnswer({ board, selectedDropId, onAnalyze }: {
   }
   const best = summary.best_valid_replacement_id === null ? null
     : board.candidates.find((candidate) => candidate.player_id === summary.best_valid_replacement_id);
-  if (best !== null && best?.verdict !== "SUPPORTED_ADD") {
+  const bestSupported = best?.verdict === "SUPPORTED_ADD" || (best?.verdict === "HYPOTHETICAL_YAHOO_CHECK" && best.model_verdict === "SUPPORTED_ADD");
+  if (best !== null && !bestSupported) {
     return <p className="notice notice-error" role="alert">The selected-drop answer was withheld: its best valid replacement is not a SUPPORTED ADD card in this response.</p>;
   }
   const raw = summary.highest_raw_comparison;
   return <div className="waiver-drop-answer">
     <p className="waiver-outcome"><strong>{summary.result}</strong></p>
-    {best && <p className="waiver-best-valid"><span className="waiver-kicker">BEST VALID REPLACEMENT:</span> <strong>{best.player_name}</strong> <VerdictBadge verdict={best.verdict} /></p>}
+    {best && <p className="waiver-best-valid"><span className="waiver-kicker">BEST MODEL-SUPPORTED REPLACEMENT (comparison):</span> <strong>{best.player_name}</strong> <VerdictBadge verdict={best.verdict} /></p>}
     <p className="waiver-option-headline">{summary.headline}</p>
+    {summary.model_result && summary.model_result !== summary.result && <p className="waiver-model-line">Underlying model result: {summary.model_result}{summary.model_headline ? ` — ${summary.model_headline}` : ""}</p>}
     {raw && <div className="waiver-raw-comparison">
       <p className="waiver-kicker">HIGHEST RAW MODEL COMPARISON — not a recommendation</p>
       <p><strong>{raw.player_name}</strong> <VerdictBadge verdict={raw.verdict} /></p>
@@ -1243,7 +1367,7 @@ export function SelectedDropAnswer({ board, selectedDropId, onAnalyze }: {
   </div>;
 }
 
-export function Replacements({ board, loading, error, selectedDropId, onAnalyze }: {
+function ReplacementsView({ board, loading, error, selectedDropId, onAnalyze }: {
   board: WaiverBoard | null;
   loading: boolean;
   error: string;
@@ -1272,7 +1396,7 @@ export function Replacements({ board, loading, error, selectedDropId, onAnalyze 
   </div>;
 }
 
-export function CompareDropSection({ board, selectedDropId, onSelect, replacementBoard, loading, error, onAnalyze }: {
+function CompareDropSectionView({ board, selectedDropId, onSelect, replacementBoard, loading, error, onAnalyze }: {
   board: WaiverBoard;
   selectedDropId: number | null;
   onSelect: (id: number) => void;
@@ -1294,13 +1418,14 @@ export function CompareDropSection({ board, selectedDropId, onSelect, replacemen
     <details className="waiver-compare-picker" open={full || selectedDropId !== null}>
       <summary>{full ? "Choose a roster player to compare as the drop" : "Show the optional drop comparison"}</summary>
       {capacity && !full && <p>{capacity.drop_requirement_reason}</p>}
-      <RosterPicker roster={board.roster} selectedId={selectedDropId} onSelect={onSelect} />
+      <RosterPicker roster={board.roster} selectedId={selectedDropId} onSelect={onSelect}
+        clear={eligibilityClear(board.transaction_eligibility ?? board.roster_capacity?.transaction_eligibility)} />
       {selectedDropId !== null && <Replacements board={replacementBoard} loading={loading} error={error} selectedDropId={selectedDropId} onAnalyze={onAnalyze} />}
     </details>
   </section>;
 }
 
-const DECISION_FILTERS = ["ADD ONLY", "MOVE TO IL, THEN ADD", "ADD + DROP", "BEST MEASURED OPTION", "WATCH", "MEASURED", "POTENTIAL TARGET", "NOT COMPARABLE"];
+const DECISION_FILTERS = ["ADD ONLY", "MOVE TO IL, THEN ADD", "ADD + DROP", "HYPOTHETICAL - YAHOO CHECK REQUIRED", "BEST MEASURED OPTION", "WATCH", "MEASURED", "POTENTIAL TARGET", "NOT COMPARABLE"];
 const VERDICT_FILTERS = Object.keys(VERDICT_TEXT) as TransactionVerdict[];
 const EVIDENCE_ORDER = ["EXCELLENT", "GOOD", "LIMITED", "VERY LIMITED", "INSUFFICIENT FOR STRONG RECOMMENDATION", "NO CURRENT-SEASON EVIDENCE"];
 // Backend not-comparable reason key for O/OFS/NA players whose availability is unverified.
@@ -1318,7 +1443,7 @@ const SORT_VALUES: Record<string, (option: DecisionOption) => number | null | un
   next14: (option) => option.form?.next_14_games,
 };
 
-export function FullWaiverList({ board, onDetails }: { board: WaiverBoard; onDetails: (option: DecisionOption) => void }) {
+function FullWaiverListView({ board, onDetails }: { board: WaiverBoard; onDetails: (option: DecisionOption) => void }) {
   const [search, setSearch] = useState("");
   const [positionFilter, setPositionFilter] = useState("all");
   const [needFilter, setNeedFilter] = useState("all");
@@ -1444,7 +1569,7 @@ export function FullWaiverList({ board, onDetails }: { board: WaiverBoard; onDet
                 <td>{positionText(option.positions, "Unknown")}</td>
                 <td><AvailabilityBadge option={option} /></td>
                 <td>{option.status_label}</td>
-                <td><VerdictBadge verdict={option.verdict} /><small>{option.headline || option.reason}</small><small>List group: {decisionText(option)}</small></td>
+                <td><VerdictBadge verdict={option.verdict} basis={option.transaction_basis} /><small>{option.headline || option.reason}</small><small>List group: {decisionText(option)}</small></td>
                 <td>{option.fills.join(", ") || "None"}{option.fills_level && <small>{option.fills_level} priority</small>}</td>
                 <td>{number(option.measured.value)}<small>{measuredBasisLabel(option.measured)}{option.measured.state === "stale" ? " · stale" : ""}</small></td>
                 <td>{option.form ? `${ppgText(option.form.last_7_ppg, option.form.last_7_reason)} · ${ppgText(option.form.last_14_ppg, option.form.last_14_reason)} · ${ppgText(option.form.last_30_ppg, option.form.last_30_reason)} · ${ppgText(option.form.season_ppg, option.form.season_reason)}` : "Unavailable"}<small>{option.form ? trendText(option.form.trend) : "No form evidence"}</small></td>
@@ -1471,7 +1596,7 @@ export function WindowNote({ board }: { board: WaiverBoard }) {
         : "Rest of Season Outlook: a current roster decision from Season Evidence (historical production), current role, the persisted remaining schedule and roster fit. No projected fantasy totals."}</p>;
 }
 
-export function AdvancedEvidence({ board, analysis }: { board: WaiverBoard; analysis: TransactionAnalysis | null }) {
+function AdvancedEvidenceView({ board, analysis }: { board: WaiverBoard; analysis: TransactionAnalysis | null }) {
   const support = board.decision_support;
   const fillShape = analysis?.roster_capacity?.transaction_shape === "ADD_ONLY" || analysis?.roster_capacity?.transaction_shape === "MOVE_TO_IL_THEN_ADD";
   const blockerCounts = analysis ? Object.entries(fillShape ? analysis.excluded_addition_reasons ?? {} : analysis.excluded_pair_reasons) : [];
@@ -1508,7 +1633,7 @@ export function AdvancedEvidence({ board, analysis }: { board: WaiverBoard; anal
       </>}
       <h3>Weights and identifiers</h3>
       <p>Default configured weights: {Object.entries(board.weights).map(([key, value]) => `${label(key)} ${(value * 100).toFixed(0)}%`).join(" · ")}. Missing components are omitted and measured weights renormalized, never filled with invented values.</p>
-      <p>Best overall available ID: {board.best_overall_available_id ?? "Unavailable"} · best team-fit ID: {board.best_add_for_team_id ?? "Unavailable"} · top measured candidate ID: {board.top_measured_candidate_id ?? "Unavailable"}.</p>
+      <p>Best overall available ID: {board.best_overall_available_id ?? "Unavailable"} · best team-fit ID: {board.best_add_for_team_id ?? (board.model_best_add_for_team_id != null ? `none actionable (model-level ${board.model_best_add_for_team_id}; Yahoo check required)` : "Unavailable")} · top measured candidate ID: {board.top_measured_candidate_id ?? "Unavailable"}.</p>
       <ul>{board.team_needs.map((need) => <li key={need}>{need}</li>)}</ul>
       {board.waiver_rules?.length
         ? <><h3>Persisted waiver rules</h3><ul>{board.waiver_rules.map((rule) => <li key={rule}>{rule}</li>)}</ul></>
@@ -1530,7 +1655,7 @@ export function AdvancedEvidence({ board, analysis }: { board: WaiverBoard; anal
   </section>;
 }
 
-export function ImpactContent({ impact, selectedDropId }: { impact: WaiverImpact; selectedDropId: number | null }) {
+function ImpactContentView({ impact, selectedDropId }: { impact: WaiverImpact; selectedDropId: number | null }) {
   if (impact.model_version !== CURRENT_WAIVER_MODEL_VERSION) {
     return <p className="notice notice-error" role="alert">Impact evidence uses incompatible model {impact.model_version}; expected {CURRENT_WAIVER_MODEL_VERSION}. Do not use this analysis.</p>;
   }
@@ -1609,7 +1734,7 @@ function RosterDecision({ player, comparison }: { player: WaiverCandidate; compa
       <div><dt>ADD</dt><dd>{player.player_name}</dd></div>
       <div><dt>DROP</dt><dd>{comparison ? (comparison.player_id != null ? comparison.player_name : "No drop needed") : "Not measured"}</dd></div>
       <div><dt>NET</dt><dd>{netText(comparison?.net_improvement)}</dd></div>
-      <div><dt>VERDICT</dt><dd><VerdictBadge verdict={player.verdict} /></dd></div>
+      <div><dt>VERDICT</dt><dd><VerdictBadge verdict={player.verdict} basis={player.transaction_basis} /></dd></div>
     </dl>
     {player.verdict_text && <p className="waiver-option-headline">{player.verdict_text}</p>}
     <p><strong>WHY:</strong> {comparison?.explanation?.statement || player.move_intent_detail || player.action_label || "No supported move is established."}</p>
@@ -1741,7 +1866,7 @@ function ContractError({ name, reason }: { name: string; reason: string }) {
   </div>;
 }
 
-export function BestMoves({ board, analysis, failure, boardFailed = false, mode, onAnalyzeFill, onAnalyzePair, onDetails, onRetry, onRefresh }: {
+function BestMovesView({ board, analysis, failure, boardFailed = false, mode, onAnalyzeFill, onAnalyzePair, onDetails, onRetry, onRefresh }: {
   board: WaiverBoard | null;
   analysis: TransactionAnalysis | null;
   failure: WaiverFailure | null;
@@ -1761,29 +1886,33 @@ export function BestMoves({ board, analysis, failure, boardFailed = false, mode,
   const byId = new Map((support?.options ?? []).map((option) => [option.player_id, option]));
   const check = board ? featuredCheck(board) : () => "the waiver board is not loaded";
   const withheld: { name: string; reason: string }[] = [];
-  const allowed = (playerId: number, name: string, availability: AvailabilityClass | null | undefined) => {
+  const featuredOk = (playerId: number, name: string, availability: AvailabilityClass | null | undefined) => {
     const reason = check(playerId, availability);
     if (reason) withheld.push({ name, reason });
     return reason === null;
   };
   // A supported card must carry the backend's SUPPORTED ADD verdict; any other verdict is a contradiction.
-  const supportedVerdict = (name: string, verdict: TransactionVerdict | null | undefined) => {
+  // V2.2: a HYPOTHETICAL (Yahoo check required) card is accepted only when its underlying model verdict is SUPPORTED ADD.
+  const supportedVerdict = (name: string, verdict: TransactionVerdict | null | undefined, modelVerdict?: TransactionVerdict | null) => {
     if (verdict === "SUPPORTED_ADD") return true;
+    if (verdict === "HYPOTHETICAL_YAHOO_CHECK" && modelVerdict === "SUPPORTED_ADD") return true;
     withheld.push({ name, reason: `its backend verdict is ${verdict ? VERDICT_TEXT[verdict] : "missing"}, not SUPPORTED ADD` });
     return false;
   };
   const fills = (usable?.add_only_recommendations ?? []).filter((fill) =>
-    allowed(fill.add_player.player_id, fill.add_player.player_name, fill.add_player.availability_classification)
-    && supportedVerdict(fill.add_player.player_name, fill.add_player.verdict));
+    featuredOk(fill.add_player.player_id, fill.add_player.player_name, fill.add_player.availability_classification)
+    && supportedVerdict(fill.add_player.player_name, fill.add_player.verdict, fill.add_player.model_verdict));
   const rawPair = usable?.best_transaction ?? null;
-  const pair = rawPair && allowed(rawPair.add_player.player_id, rawPair.add_player.player_name,
+  const pair = rawPair && featuredOk(rawPair.add_player.player_id, rawPair.add_player.player_name,
     rawPair.add_player.availability_classification)
-    && supportedVerdict(`${rawPair.add_player.player_name} / ${rawPair.drop_player.player_name}`, rawPair.add_player.verdict) ? rawPair : null;
+    && supportedVerdict(`${rawPair.add_player.player_name} / ${rawPair.drop_player.player_name}`, rawPair.add_player.verdict,
+      rawPair.add_player.model_verdict) ? rawPair : null;
   const fullRoster = board?.roster_capacity?.transaction_shape === "ADD_DROP";
   // On a full roster the board and the best-move analysis must name the same supported pair (or both none);
   // otherwise nothing is shown rather than two contradictory answers.
   if (usable && board && fullRoster) {
-    const boardPair = `${board.best_add_for_team_id ?? "none"}/${board.best_drop_for_team_id ?? "none"}`;
+    // Guardian r1: a gated board nulls best_*; the consistency check compares the model-level pair.
+    const boardPair = `${board.model_best_add_for_team_id ?? board.best_add_for_team_id ?? "none"}/${board.model_best_drop_for_team_id ?? board.best_drop_for_team_id ?? "none"}`;
     const analysisPair = rawPair ? `${rawPair.add_player.player_id}/${rawPair.drop_player.player_id}` : "none/none";
     if (boardPair !== analysisPair) {
       withheld.push({ name: rawPair ? `${rawPair.add_player.player_name} / ${rawPair.drop_player.player_name}` : "the board's supported move",
@@ -1792,11 +1921,18 @@ export function BestMoves({ board, analysis, failure, boardFailed = false, mode,
   }
   const measured = (usable && !(fullRoster && pair) ? (support?.best_measured_ids ?? []) : []).map((id) => byId.get(id))
     .filter((option): option is DecisionOption => option !== undefined)
-    .filter((option) => allowed(option.player_id, option.player_name, option.availability_classification));
+    .filter((option) => featuredOk(option.player_id, option.player_name, option.availability_classification));
   const supported = fills.length + (pair ? 1 : 0);
   // An inconsistent response fails closed: no card, HOLD or other decision is shown beside a contract error.
   const decided = usable !== null && withheld.length === 0;
   const strict: WaiverActionType = usable?.recommended_action_type ?? "INSUFFICIENT_EVIDENCE";
+  const eligibility = usable?.transaction_eligibility ?? board?.transaction_eligibility ?? board?.roster_capacity?.transaction_eligibility;
+  const hypothetical = !eligibilityClear(eligibility);
+  // V2.2.1: an owner-rule ADD ONLY card keeps its model verdict only while ADD ONLY is OWNER_OBSERVED_RULE.
+  const addOnlyOwner = typeStatus(eligibility, "ADD_ONLY").owner;
+  const ownerFill = (fill: FillRecommendation) => addOnlyOwner && fill.transaction_basis === OWNER_BASIS
+    && (fill.model_action_type ?? fill.action_type) === "ADD_ONLY";
+  const anyOwner = fills.some(ownerFill);
   const capacity = board?.roster_capacity;
   const strictText = strict === "HOLD"
     ? "No supported move currently improves Box Score Bully."
@@ -1805,19 +1941,26 @@ export function BestMoves({ board, analysis, failure, boardFailed = false, mode,
       : `No supported move yet: ${(usable?.decision_reasons ?? [])[0] ?? "required evidence is missing."}`;
   return <section className="panel waiver-panel waiver-best" aria-labelledby="waiver-transaction">
     <div className="waiver-section-head">
-      <h2 id="waiver-transaction">BEST MOVES RIGHT NOW</h2>
+      <h2 id="waiver-transaction">{hypothetical && decided ? (anyOwner ? "BEST MOVES — ADD ONLY ON OWNER-OBSERVED RULE · CONFIRM IN YAHOO" : "BEST HYPOTHETICAL MOVES — CONFIRM IN YAHOO") : "BEST MOVES RIGHT NOW"}</h2>
       <p className="waiver-window-note">{modeWindow(mode)} · analysis only; complete any move yourself in Yahoo.</p>
     </div>
     {incompatible && <p className="notice notice-error" role="alert">The best-move response does not match this page version, so no decision is shown. Reload after the update finishes.</p>}
     {failure && <WaiverFailureNotice failure={failure} surface="best-move analysis" onRetry={onRetry} onRefresh={onRefresh} />}
     {!failure && boardFailed && <p className="waiver-strict-status" role="status">Best moves are withheld: every move is checked against the current waiver board&apos;s eligible players, and that board is unavailable. This is not a HOLD decision.</p>}
     {!failure && !boardFailed && (!analysis || (!board && !incompatible)) && <p role="status">Loading best move analysis...</p>}
+    {usable && <WaiverEligibilityBanner eligibility={eligibility} />}
+    {usable && <TransactionStrip eligibility={eligibility} />}
     {withheld.map((item) => <ContractError key={`${item.name}-${item.reason}`} name={item.name} reason={item.reason} />)}
     {decided && !supported && <p className="waiver-strict-status"><ActionBadge action={strict} /> <span className="waiver-strict-text">{strictText}</span></p>}
     {decided && (supported > 0 || measured.length > 0) && <div className="waiver-move-grid">
-      {fills.map((fill, index) => <MoveCard key={fill.add_player.player_id} fill={fill} mode={mode}
-        kicker={index === 0 ? "Best move now" : `Also fill open spot ${fill.step} of ${fills.length}`} onAnalyze={onAnalyzeFill} />)}
-      {pair && <PairCard swap={pair} mode={mode} capacity={usable?.roster_capacity} onAnalyze={onAnalyzePair} />}
+      {fills.map((fill, index) => {
+        const owner = ownerFill(fill);
+        const gatedCard = !owner && (hypothetical || isHypothetical(fill.add_player));
+        return <MoveCard key={fill.add_player.player_id} fill={fill} mode={mode} hypothetical={gatedCard} owner={owner}
+          kicker={owner ? (index === 0 ? OWNER_KICKER : `Also fill open spot ${fill.step} of ${fills.length} (${OWNER_KICKER})`)
+            : index === 0 ? (gatedCard ? BEST_HYPOTHETICAL_KICKER : "Best move now") : `Also fill open spot ${fill.step} of ${fills.length}${gatedCard ? " (hypothetical — confirm in Yahoo)" : ""}`} onAnalyze={onAnalyzeFill} />;
+      })}
+      {pair && <PairCard swap={pair} mode={mode} capacity={usable?.roster_capacity} hypothetical={hypothetical} onAnalyze={onAnalyzePair} />}
       {measured.map((option, index) => <MeasuredCard key={option.player_id} option={option} mode={mode} fullRoster={fullRoster}
         kicker={fullRoster ? "Top target to check" : supported ? "Next open spot: no supported add yet"
           : index === 0 ? "Top target to check" : "Second open spot"} onDetails={onDetails} />)}
@@ -2074,8 +2217,8 @@ export function WaiverCenter() {
     ["next_14_days", "Next 14 Days"], ["ros", "Rest of Season Outlook"]];
   const ready = activeBaseBoard !== null && !loading;
 
-  return <main className="waiver-center">
-    <header className="waiver-heading"><div><Link to="/">Court IQ · Draft desk</Link><h1>Waiver Command Center</h1>
+  return <EligibilityScope.Provider value={eligibilityOf(activeBaseBoard)}><OwnerRuleRows.Provider value={ownerRuleCount(activeBaseBoard, transactions?.mode === mode ? transactions.analysis : null)}><main className="waiver-center">
+    <header className="waiver-heading"><div><Link to="/">Court IQ · Draft desk</Link> · <Link to="/matchup">Daily Matchup</Link><h1>Waiver Command Center</h1>
       <p className="waiver-team">{activeBaseBoard?.team_name ?? "Your Roster"}</p></div>
       <WaiverRefreshPanel refresh={refresh} onReload={reload} /></header>
     <p className="waiver-intro">Who to add, whether a drop or IL move is needed, and why, from saved Yahoo and NBA data. Analysis only: nothing is ever executed in Yahoo. The app-configured team is not Yahoo-authenticated ownership evidence; dates use Pacific Time.</p>
@@ -2108,7 +2251,7 @@ export function WaiverCenter() {
         dropPlayerId={impactTarget.dropId} option={impactTarget.option} onClose={() => setImpactTarget(null)} />}
     {transactionPair && transactionPair.mode === mode && <TransactionDialog swap={transactionPair} onClose={() => setTransactionPair(null)} />}
     {fillDetail && <FillDialog fill={fillDetail} mode={mode} onClose={() => setFillDetail(null)} />}
-  </main>;
+  </main></OwnerRuleRows.Provider></EligibilityScope.Provider>;
 }
 
 function TransactionDialog({ swap, onClose }: { swap: SwapAnalysis; onClose: () => void }) {
@@ -2145,3 +2288,19 @@ function FillDialog({ fill, mode, onClose }: { fill: FillRecommendation; mode: W
     <ul>{fill.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
   </dialog>;
 }
+
+export const OtherGoodOptions = scoped(OtherGoodOptionsView, (props) => eligibilityOf(props.board));
+
+export const SelectedDropAnswer = scoped(SelectedDropAnswerView, (props) => eligibilityOf(props.board));
+
+export const Replacements = scoped(ReplacementsView, (props) => eligibilityOf(props.board));
+
+export const CompareDropSection = scoped(CompareDropSectionView, (props) => eligibilityOf(props.board));
+
+export const FullWaiverList = scoped(FullWaiverListView, (props) => eligibilityOf(props.board));
+
+export const AdvancedEvidence = scoped(AdvancedEvidenceView, (props) => props.analysis?.transaction_eligibility ?? eligibilityOf(props.board));
+
+export const ImpactContent = scoped(ImpactContentView, (props) => eligibilityOf(props.impact) ?? undefined);
+
+export const BestMoves = scoped(BestMovesView, (props) => (props.analysis?.model_version === CURRENT_WAIVER_MODEL_VERSION ? props.analysis?.transaction_eligibility : null) ?? eligibilityOf(props.board));

@@ -14,8 +14,12 @@ from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from app.features.waivers.contracts import (
+    AcquisitionContext,
     Candidate,
     Evidence,
+    HYPOTHETICAL_HEADLINE,
+    IlHoldover,
+    IlState,
     InjuryMoveBlocker,
     InjuryMoveOption,
     LineupDay,
@@ -31,6 +35,9 @@ from app.features.waivers.contracts import (
     SlotKind,
     TeamNeed,
     TeamNeeds,
+    TransactionEligibility,
+    TransactionTypeEligibility,
+    OWNER_OBSERVED_RULE_TEXT,
 )
 from app.services.draft.metrics import _selected_position_positions
 from app.services.draft.player_status import recommendation_eligibility
@@ -77,6 +84,19 @@ class RosterEntryEvidence:
     coverage_date: date | None = None
     status_label: str | None = None
     decision_status_state: str = "UNKNOWN"
+    # V2.2.1 provenance of `eligible_positions`: "roster" (the persisted roster entry payload), "player_pool" (the
+    # league player-pool fallback) or None (no persisted eligibility). See `eligibility_source_of`.
+    eligibility_source: str | None = None
+
+
+def eligibility_source_of(roster_payload: object, merged_payload: object) -> str | None:
+    """Where a roster player's eligible positions came from: the roster entry itself, the player-pool fallback that
+    `load_context` merges underneath it, or nowhere."""
+    if isinstance(roster_payload, dict) and "eligible_positions" in roster_payload:
+        return "roster"
+    if isinstance(merged_payload, dict) and "eligible_positions" in merged_payload:
+        return "player_pool"
+    return None
 
 
 def normalized_slot(value: object) -> str | None:
@@ -268,6 +288,7 @@ def analyze_roster_capacity(
     status_as_of: datetime | None,
     entries: list[RosterEntryEvidence],
     today: date,
+    acquisition: AcquisitionContext | None = None,
 ) -> RosterCapacity:
     slots, problems = slot_configuration(roster_positions)
     by_slot = {slot.position: slot for slot in slots}
@@ -362,13 +383,18 @@ def analyze_roster_capacity(
         blockers.append("Persisted slot assignments exceed configured slot counts for "
             + ", ".join(f"{slot} ({counts[slot]}/{by_slot[slot].count})" for slot in overfilled)
             + "; the roster evidence conflicts.")
-    ineligible_injury = [row for row in assignments if row.slot_kind == "injury"
-        and row.eligible_positions_known and row.roster_slot not in row.eligible_injury_slots]
-    if ineligible_injury:
-        conflicting = True
-        blockers.append(", ".join(row.player_name for row in ineligible_injury)
-            + " occupy an injury slot, but persisted Yahoo eligibility no longer lists that slot. "
-            "Resolve the roster in Yahoo (activate or move the player) before relying on capacity.")
+    # V2.2: an injury-slot occupant whose persisted eligibility no longer lists the slot is a POSSIBLE IL holdover
+    # (Yahoo keeps a recovered player in IL until the manager activates him). The sources agree with each other, so it
+    # is not a roster-data conflict: capacity stays determined and transaction_eligibility requires a Yahoo check.
+    entry_by_id = {entry.player_id: entry for entry in entries}
+    unknown_slot_ids = {entry.player_id for entry, _slot in unknown_slots}
+    for row in assignments:
+        row.il_state = _il_state(row, overfilled, unknown_slot_ids)
+    holdover_rows = [row for row in assignments if row.il_state == "POSSIBLE_IL_HOLDOVER"]
+    if holdover_rows:
+        warnings.append(", ".join(f"{row.player_name} ({row.roster_slot})" for row in holdover_rows)
+            + " occupy an injury slot, but persisted Yahoo eligibility no longer lists that slot: a possible IL holdover. "
+            "Capacity is counted from the saved slots.")
     mismatched = [row for row in assignments if row.slot_kind == "starting" and row.roster_slot
         and not _slot_accepts(row.roster_slot, _selected_position_positions(row.positions or ""))]
     if mismatched:
@@ -469,6 +495,12 @@ def analyze_roster_capacity(
             + (": " + " ".join(blocker.reason for blocker in move_blockers) if move_blockers else ".")
             + " An add requires a drop.")
 
+    eligibility = _transaction_eligibility(shape, blockers, assignments, entry_by_id, open_roster=open_roster,
+        moves=moves, assignment_as_of=assignment_as_of, single_assignment_date=len(coverage_dates) == 1,
+        today=today, acquisition=acquisition)
+    il_movable = None if shape == "UNDETERMINED" else sum(
+        1 for row in assignments if row.slot_kind in {"starting", "bench"} and row.status_state == "available"
+        and row.eligible_injury_slots)
     status_states = [row.status_state for row in assignments]
     status_state = ("missing" if not status_states else "stale" if "stale" in status_states
         else "missing" if "missing" in status_states
@@ -507,6 +539,7 @@ def analyze_roster_capacity(
         move_to_injury_slot_options=moves if shape != "UNDETERMINED" else [],
         injury_move_blockers=move_blockers,
         additions_after_injury_moves=(open_roster + len(moves)) if shape != "UNDETERMINED" and open_roster is not None else None,
+        il_movable_regular_players=il_movable,
         requires_drop=requires_drop, requires_roster_move=requires_move,
         drop_requirement_reason=reason, blockers=blockers, warnings=warnings,
         assignment_as_of=assignment_as_of,
@@ -526,7 +559,154 @@ def analyze_roster_capacity(
                 "waiver/free-agent claim state, weekly add usage and live injury eligibility are not verified."),
         ),
         limitations=list(CAPACITY_LIMITATIONS),
+        transaction_eligibility=eligibility,
     )
+
+
+def _il_state(row: RosterAssignment, overfilled: list[str], unknown_slot_ids: set[int]) -> IlState | None:
+    """The V2.2 IL state of an injury-slot occupant (None for every other player).
+
+    VERIFIED_IL_HOLDOVER is never produced: proving that a player was placed while IL-eligible needs persisted roster
+    history, and only the latest roster snapshot is stored.
+    """
+    in_unknown_injury_slot = row.player_id in unknown_slot_ids and (row.roster_slot or "") in INJURY_SLOTS
+    if row.slot_kind != "injury" and not in_unknown_injury_slot:
+        return None
+    if in_unknown_injury_slot or row.roster_slot in overfilled:
+        return "ROSTER_DATA_CONFLICT"
+    if not row.eligible_positions_known:
+        return "IL_ELIGIBILITY_UNKNOWN"
+    if row.roster_slot in row.eligible_injury_slots:
+        return "CURRENTLY_IL_ELIGIBLE"
+    return "POSSIBLE_IL_HOLDOVER"
+
+
+TRANSACTION_TYPES = ("ADD_ONLY", "ADD_DROP", "MOVE_TO_IL_THEN_ADD")
+TYPE_NAMES = {"ADD_ONLY": "ADD ONLY", "ADD_DROP": "ADD + DROP", "MOVE_TO_IL_THEN_ADD": "MOVE TO IL THEN ADD"}
+YAHOO_UNVERIFIED_CHECKS = (
+    "Transaction timing (roster locks and the Yahoo transaction deadline) is not verified.",
+    "Game-time locks are not verified.",
+    "Waiver-claim processing (claim order and clearing date) is not verified.",
+)
+WEEKLY_ADDS_UNVERIFIED = "Yahoo weekly adds remaining not verified for the current week (missing, stale or another week)."
+WEEKLY_LIMIT_REACHED = "Weekly acquisition limit reached: Yahoo reports {used} of {limit} adds used for the current week."
+
+
+def _weekly_adds(acquisition: AcquisitionContext | None) -> tuple[bool, bool]:
+    """(known, exhausted): known only for fresh or partial evidence that is week-scoped to the league's current week
+    (acquisition_context_for nulls `weekly_adds_remaining` / `yahoo_week` when the week disagrees)."""
+    known = (acquisition is not None and acquisition.state in {"available", "partial"}
+        and acquisition.weekly_adds_remaining is not None and acquisition.yahoo_week is not None)
+    return known, known and acquisition.weekly_adds_remaining == 0
+
+
+def _transaction_eligibility(shape: str, blockers: list[str], assignments: list[RosterAssignment],
+        entry_by_id: dict[int, "RosterEntryEvidence"], *, open_roster: int | None = None,
+        moves: list[InjuryMoveOption] | None = None, assignment_as_of: date | None = None,
+        single_assignment_date: bool = False, today: date | None = None,
+        acquisition: AcquisitionContext | None = None) -> TransactionEligibility:
+    """The one shared answer, now per transaction type (V2.2.1).
+
+    Top level (V2.2 meaning): BLOCKED when capacity is undetermined or the verified weekly add limit is reached;
+    YAHOO_CHECK_REQUIRED when an injury-slot occupant is a possible holdover or has unknown IL eligibility; else CLEAR.
+    Per type: ADD_ONLY may rest on the owner-observed holdover rule (OWNER_OBSERVED_RULE) only with an open regular
+    spot, verified current-week adds remaining, a slot assignment dated today and roster-sourced eligibility; every
+    other type with a holdover needs an additional Yahoo check. Yahoo still confirms every transaction.
+    """
+    flagged = [row for row in assignments if row.il_state in {"POSSIBLE_IL_HOLDOVER", "IL_ELIGIBILITY_UNKNOWN"}]
+    holdovers = [IlHoldover(
+        player_id=row.player_id, player_name=row.player_name, roster_slot=row.roster_slot,
+        yahoo_status=row.yahoo_status,
+        eligible_positions=(list(entry_by_id[row.player_id].eligible_positions)
+            if row.player_id in entry_by_id and entry_by_id[row.player_id].eligible_positions is not None else None),
+        il_state=row.il_state,
+        eligibility_source=entry_by_id[row.player_id].eligibility_source if row.player_id in entry_by_id else None,
+    ) for row in flagged]
+    adds_known, adds_exhausted = _weekly_adds(acquisition)
+    weekly = dict(
+        weekly_adds_remaining=acquisition.weekly_adds_remaining if acquisition is not None else None,
+        weekly_add_limit=acquisition.weekly_add_limit if acquisition is not None else None,
+        weekly_adds_state=acquisition.state if acquisition is not None else None,
+    )
+    checks = list(YAHOO_UNVERIFIED_CHECKS) + ([] if adds_known else [WEEKLY_ADDS_UNVERIFIED])
+
+    def row(kind: str, capacity: str, state: str, basis: str, reasons: list[str], extra: list[str] | None = None):
+        label = {"CLEAR": "CLEAR", "OWNER_OBSERVED_RULE": "OWNER-OBSERVED RULE (confirm in Yahoo)",
+            "ADDITIONAL_CHECK_REQUIRED": "YAHOO CHECK REQUIRED", "BLOCKED": "BLOCKED"}[state]
+        return TransactionTypeEligibility(transaction_type=kind, capacity=capacity, state=state, basis=basis,
+            label=f"{TYPE_NAMES[kind]}: {label}", reasons=reasons, unverified_checks=checks + (extra or []))
+
+    if shape == "UNDETERMINED":
+        reasons = list(blockers)[:4]
+        return TransactionEligibility(state="BLOCKED", label="BLOCKED",
+            headline="Roster capacity is undetermined; no transaction is evaluated.",
+            reasons=reasons, il_holdovers=holdovers, **weekly,
+            by_transaction_type=[row(kind, "UNDETERMINED", "BLOCKED", "NONE", reasons) for kind in TRANSACTION_TYPES])
+    capacities = {
+        "ADD_ONLY": "SUPPORTED" if (open_roster or 0) >= 1 else "NOT_AVAILABLE",
+        "ADD_DROP": "REQUIRES_DROP",
+        "MOVE_TO_IL_THEN_ADD": "REQUIRES_IL_MOVE" if moves else "NOT_AVAILABLE",
+    }
+    reasons: list[str] = []
+    for flagged_row, holdover in zip(flagged, holdovers):
+        if flagged_row.il_state == "POSSIBLE_IL_HOLDOVER":
+            listed = ", ".join(holdover.eligible_positions or []) or "no positions"
+            source = (" (eligibility from the player pool, not the roster entry)"
+                if holdover.eligibility_source == "player_pool" else "")
+            reasons.append(f"{flagged_row.player_name} occupies {flagged_row.roster_slot}, but persisted Yahoo "
+                f"eligibility ({listed}){source} no longer lists {flagged_row.roster_slot} (status "
+                f"{flagged_row.yahoo_status or 'none'}): a possible IL holdover.")
+        else:
+            reasons.append(f"{flagged_row.player_name} occupies {flagged_row.roster_slot}, but persisted Yahoo eligible "
+                "positions are missing, so current IL eligibility cannot be confirmed.")
+    if adds_exhausted:
+        limit_reason = WEEKLY_LIMIT_REACHED.format(used=acquisition.weekly_adds_used, limit=acquisition.weekly_add_limit)
+        all_reasons = [limit_reason, *reasons]
+        return TransactionEligibility(state="BLOCKED", label="BLOCKED",
+            headline="Yahoo reports the weekly acquisition limit is reached; no add is actionable this week.",
+            reasons=all_reasons, il_holdovers=holdovers, **weekly,
+            by_transaction_type=[row(kind, capacities[kind], "BLOCKED", "NONE", [limit_reason])
+                for kind in TRANSACTION_TYPES])
+    if not flagged:
+        return TransactionEligibility(state="CLEAR", label="CLEAR",
+            headline="Persisted roster evidence shows no IL holdover; Yahoo still confirms every transaction.",
+            il_holdovers=holdovers, **weekly,
+            by_transaction_type=[row(kind, capacities[kind], "CLEAR", "PERSISTED_EVIDENCE", []) for kind in TRANSACTION_TYPES])
+    unknown = any(flagged_row.il_state == "IL_ELIGIBILITY_UNKNOWN" for flagged_row in flagged)
+    other = "A possible IL holdover makes this move a hypothetical comparison; check it in Yahoo."
+    if unknown:
+        unknown_reason = "Current IL eligibility of an injury-slot occupant is unknown; every move needs a Yahoo check."
+        types = [row(kind, capacities[kind], "ADDITIONAL_CHECK_REQUIRED", "NONE", [unknown_reason])
+            for kind in TRANSACTION_TYPES]
+        owner = False
+    else:
+        failing: list[str] = []
+        if (open_roster or 0) < 1:
+            failing.append("No regular roster spot is open, so an ADD ONLY is not available; never assume a spot.")
+        if not adds_known:
+            failing.append("Yahoo weekly adds remaining are not verified for the current week.")
+        elif acquisition.weekly_adds_remaining < 1:
+            failing.append("No weekly adds remain.")
+        if assignment_as_of is None or not single_assignment_date or today is None or assignment_as_of != today:
+            failing.append("The saved slot assignment is not dated today (Pacific)"
+                + (f"; it describes {assignment_as_of.isoformat()}" if assignment_as_of is not None else "")
+                + ", so the open regular spot is not confirmed for today.")
+        if any(holdover.eligibility_source != "roster" for holdover in holdovers):
+            failing.append("A holdover's eligible positions come from the player pool (or nowhere), not the persisted "
+                "roster entry, so the holdover itself is not confirmed.")
+        owner = not failing
+        add_only = (row("ADD_ONLY", capacities["ADD_ONLY"], "OWNER_OBSERVED_RULE", "OWNER_OBSERVED_RULE",
+            ["An open regular roster spot is available today; the IL holdover is kept (owner-observed rule)."],
+            ["The owner-observed IL holdover behaviour is not provider-verified."])
+            if owner else row("ADD_ONLY", capacities["ADD_ONLY"], "ADDITIONAL_CHECK_REQUIRED", "NONE", failing))
+        types = [add_only] + [row(kind, capacities[kind], "ADDITIONAL_CHECK_REQUIRED", "NONE", [other])
+            for kind in TRANSACTION_TYPES[1:]]
+    return TransactionEligibility(state="YAHOO_CHECK_REQUIRED", label="YAHOO CHECK REQUIRED",
+        headline=("ADD ONLY rests on owner-observed Yahoo behavior (confirm in Yahoo); other moves are a "
+            "model-supported comparison only." if owner else HYPOTHETICAL_HEADLINE),
+        reasons=reasons, il_holdovers=holdovers, by_transaction_type=types,
+        owner_observed_rule=OWNER_OBSERVED_RULE_TEXT if owner else None,
+        owner_rule_add_limit=min(open_roster or 0, acquisition.weekly_adds_remaining) if owner else None, **weekly)
 
 
 def analyze_team_needs(

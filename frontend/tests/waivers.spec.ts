@@ -351,7 +351,12 @@ const candidatesFor = (mode: string, dropId: number | null, order = [1, 3]) => o
   if (scenario === "full") return player(id, name, drop(4, 5));
   return player(id, name, noDrop(scenario === "move" ? "MOVE_TO_IL_THEN_ADD" : "ADD_ONLY", scenario === "move" ? "Injured Center" : null), { schedule: { ...player(id, name, null).schedule, window_end: mode === "next_7_days" ? "2026-10-31" : "2026-10-31" } });
 });
+// V2.2: the backend always reports the shared Yahoo transaction eligibility; fixtures default to CLEAR (Guardian r1
+// MINOR-3: an absent value fails closed, so tests that want the ungated page must say CLEAR explicitly).
+const CLEAR_ELIGIBILITY = { state: "CLEAR", label: "CLEAR", headline: null, reasons: [] as string[], il_holdovers: [] as unknown[],
+  by_transaction_type: ["ADD_ONLY", "ADD_DROP", "MOVE_TO_IL_THEN_ADD"].map((transaction_type) => ({ transaction_type, capacity: transaction_type === "ADD_ONLY" ? "SUPPORTED" : "REQUIRES_DROP", state: "CLEAR", basis: "PERSISTED_EVIDENCE", label: "CLEAR", reasons: [] as string[], unverified_checks: [] as string[] })) };
 const board = (mode = "this_week", dropId: number | null = null, order = [1, 3]) => ({
+  transaction_eligibility: CLEAR_ELIGIBILITY as unknown,
   league_key: "478.l.50505", team_key: "478.l.50505.t.9", team_name: "Box Score Bully",
   mode, generated_at: "2026-10-25T00:00:00Z", model_version: VERSION,
   weights: { roster_fit: .35, player_value: .25, opportunity: .15, schedule: .15, acquisition_value: .1 },
@@ -405,6 +410,7 @@ const swap = () => {
 };
 const transactions = (mode = "this_week") => {
   const base = {
+    transaction_eligibility: CLEAR_ELIGIBILITY as unknown,
     league_key: "478.l.50505", team_key: "478.l.50505.t.9", team_name: "Box Score Bully",
     mode, generated_at: "2026-10-25T00:00:00Z", model_version: VERSION,
     decision: "HOLD", decision_reasons: ["No add/drop pair cleared all current evidence gates."], best_transaction: null as unknown,
@@ -830,7 +836,7 @@ test("explicit drop: a supported replacement ranks before a higher-net WATCH, th
   await expect(compare).toContainText("Each comparison uses only the selected drop: Bench Forward.");
   await expect(compare).toContainText("Ordered by the backend: supported moves first, then WATCH, HOLD and insufficient evidence");
   // The higher-net WATCH is subordinate raw evidence; the supported pair is the answer.
-  await expect(compare.locator(".waiver-best-valid")).toHaveText("BEST VALID REPLACEMENT: Overall Guard SUPPORTED ADD");
+  await expect(compare.locator(".waiver-best-valid")).toHaveText("BEST MODEL-SUPPORTED REPLACEMENT (comparison): Overall Guard SUPPORTED ADD");
   await expect(compare.locator(".waiver-raw-comparison .waiver-verdict")).toHaveText("WATCH ONLY");
   await expect(compare).not.toContainText("Top measured option");
   expect(replacementQueries.length).toBeGreaterThan(0);
@@ -935,10 +941,10 @@ test("compare a specific drop: a rejected raw leader is never the answer; HOLD t
   await expect(dialog).not.toBeVisible();
   await expect(opener).toBeFocused();
   await expect(compare.getByRole("radio", { name: /Bench Forward/ })).toBeChecked();
-  // C: when a supported pair exists for the selected drop it is the BEST VALID REPLACEMENT, above the raw comparison.
+  // C (V2.2.1 N3: comparison wording): when a supported pair exists for the selected drop it is the BEST MODEL-SUPPORTED REPLACEMENT, above the raw comparison.
   await compare.getByRole("radio", { name: /Weak Guard/ }).check();
   await expect(answer.locator(".waiver-outcome")).toHaveText("ADD");
-  await expect(answer.locator(".waiver-best-valid")).toHaveText("BEST VALID REPLACEMENT: Overall Guard SUPPORTED ADD");
+  await expect(answer.locator(".waiver-best-valid")).toHaveText("BEST MODEL-SUPPORTED REPLACEMENT (comparison): Overall Guard SUPPORTED ADD");
   await expect(raw.locator("p strong").first()).toHaveText("Available Center");
   await expect(raw.getByRole("button", { name: "Analyze ADD Available Center / DROP Weak Guard" })).toBeVisible();
   await expectNoBlockingOverflow(page);
@@ -1001,6 +1007,139 @@ test("full roster promotes the exact ADD + DROP pair and read errors never becom
   await expect(page.getByText("Persisted contract mismatch", { exact: false })).toBeVisible();
   await expect(page.getByText(/this error is not a HOLD decision/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "HOLD", exact: true })).toHaveCount(0);
+});
+
+test("V2.2 RED 3: a Yahoo-check-required pair is never shown as SUPPORTED ADD; the model verdict is a secondary line and the IL issue is shown once", async ({ page }) => {
+  scenario = "full";
+  boardPair = [1, 4];
+  const eligibility = {
+    state: "YAHOO_CHECK_REQUIRED", label: "HYPOTHETICAL - YAHOO CHECK REQUIRED",
+    headline: "Model-supported comparison; Yahoo transaction eligibility is not verified.",
+    reasons: ["Holdover Star occupies IL but Yahoo eligibility lacks IL (possible IL holdover); Yahoo may block adds until resolved."],
+    il_holdovers: [{ player_id: 99, player_name: "Holdover Star", roster_slot: "IL", yahoo_status: "DTD", eligible_positions: ["PG"], il_state: "POSSIBLE_IL_HOLDOVER" }],
+  };
+  await page.route("**/api/v1/waivers/transactions?**", (route) => route.fulfill({ json: {
+    ...transactions(), decision: "HYPOTHETICAL - YAHOO CHECK REQUIRED", model_decision: "ADD", recommended_action_type: "ADD_DROP",
+    action_label: "ADD Available Center + DROP Bench Forward: Your roster is full.", transaction_eligibility: eligibility,
+    best_transaction: { ...swap(), decision: "HYPOTHETICAL - YAHOO CHECK REQUIRED", model_decision: "ADD",
+      add_player: { ...swap().add_player, verdict: "HYPOTHETICAL_YAHOO_CHECK", model_verdict: "SUPPORTED_ADD",
+        recommended_action: "HYPOTHETICAL - YAHOO CHECK REQUIRED", model_recommended_action: "ADD", recommended_action_type: "ADD_DROP", evidence_blockers: [] } },
+  } }));
+  await page.goto("/waivers");
+  const best = section(page, BEST_HYPOTHETICAL_HEADING);
+  await expect(page.getByRole("heading", { name: "BEST MOVES RIGHT NOW", exact: true })).toHaveCount(0);
+  await expect(best.getByRole("heading", { name: "ADD: Available Center", exact: true })).toBeVisible();
+  // QA D-02: the pair chip uses the hypothetical wording, never the bare actionable "ADD + DROP".
+  await expect(best.locator(".waiver-move-card .waiver-action").first()).toHaveText("HYPOTHETICAL ADD + DROP");
+  await expect(best.locator(".waiver-verdict").first()).toHaveText("HYPOTHETICAL - YAHOO CHECK REQUIRED");
+  await expect(best.locator(".waiver-verdict", { hasText: "SUPPORTED ADD" })).toHaveCount(0);
+  await expect(best.locator(".waiver-model-line")).toContainText("Model-supported comparison; Yahoo transaction eligibility is not verified.");
+  await expect(best.locator(".waiver-model-line")).toContainText("SUPPORTED ADD");
+  await expect(page.getByTestId("waiver-eligibility-banner")).toHaveCount(1);
+  await expect(page.getByTestId("waiver-eligibility-banner")).toContainText("HYPOTHETICAL - YAHOO CONFIRMATION REQUIRED");
+  await expect(best.getByText("CONFIRM IN YAHOO BEFORE ACTING")).toHaveCount(0);
+  await expectAccessible(page);
+});
+
+// ---- V2.2 Repository Guardian r1 -----------------------------------------------------------------------------------
+const YAHOO_CHECK = {
+  state: "YAHOO_CHECK_REQUIRED", label: "HYPOTHETICAL - YAHOO CHECK REQUIRED",
+  headline: "Model-supported comparison; Yahoo transaction eligibility is not verified.",
+  reasons: ["Holdover Star occupies IL but Yahoo eligibility lacks IL (possible IL holdover); Yahoo may block adds until resolved."],
+  il_holdovers: [{ player_id: 99, player_name: "Holdover Star", roster_slot: "IL", yahoo_status: "DTD", eligible_positions: ["PG"], il_state: "POSSIBLE_IL_HOLDOVER" }],
+};
+const gatedTransactions = () => ({
+  ...transactions(), decision: "HYPOTHETICAL - YAHOO CHECK REQUIRED", model_decision: "ADD", recommended_action_type: "YAHOO_CHECK_REQUIRED",
+  model_recommended_action_type: "ADD_DROP", action_label: "HYPOTHETICAL - YAHOO CHECK REQUIRED — ADD Available Center + DROP Bench Forward.",
+  transaction_eligibility: YAHOO_CHECK,
+  best_transaction: { ...swap(), decision: "HYPOTHETICAL - YAHOO CHECK REQUIRED", model_decision: "ADD",
+    add_player: { ...swap().add_player, verdict: "HYPOTHETICAL_YAHOO_CHECK", model_verdict: "SUPPORTED_ADD",
+      recommended_action: "HYPOTHETICAL - YAHOO CHECK REQUIRED", model_recommended_action: "ADD", recommended_action_type: "YAHOO_CHECK_REQUIRED",
+      model_recommended_action_type: "ADD_DROP", evidence_blockers: [] } },
+});
+const isBoard = (url: URL) => url.pathname === "/api/v1/waivers";
+const BEST_HYPOTHETICAL_HEADING = "BEST HYPOTHETICAL MOVES — CONFIRM IN YAHOO";
+
+test("Guardian r1 MAJOR-1 / MINOR-4: a gated board (best_* null, model_* ids, hypothetical roster decisions) shows the pair as a hypothetical, never 'Best move now' or 'Supported replacement exists'", async ({ page }) => {
+  scenario = "full";
+  boardPair = null;
+  await page.route("**/api/v1/waivers/transactions?**", (route) => route.fulfill({ json: gatedTransactions() }));
+  await page.route(isBoard, (route) => {
+    const mode = new URL(route.request().url()).searchParams.get("mode") ?? "this_week";
+    return route.fulfill({ json: { ...board(mode), transaction_eligibility: YAHOO_CHECK, recommended_action_type: "YAHOO_CHECK_REQUIRED",
+      best_add_for_team_id: null, best_drop_for_team_id: null, model_best_add_for_team_id: 1, model_best_drop_for_team_id: 4,
+      roster: roster.map((row) => ({ ...row, roster_decision: "hypothetical_replacement", model_roster_decision: "review_replacement" })) } });
+  });
+  await page.goto("/waivers");
+  const best = section(page, BEST_HYPOTHETICAL_HEADING);
+  await expect(page.getByRole("heading", { name: "BEST MOVES RIGHT NOW", exact: true })).toHaveCount(0);
+  await expect(best.getByRole("heading", { name: "ADD: Available Center", exact: true })).toBeVisible();
+  // QA D-02: the pair chip uses the hypothetical wording, never the bare actionable "ADD + DROP".
+  await expect(best.locator(".waiver-move-card .waiver-action").first()).toHaveText("HYPOTHETICAL ADD + DROP");
+  await expect(best.getByText("different supported ADD + DROP pairs")).toHaveCount(0);
+  await expect(best.locator(".waiver-kicker").first()).toHaveText("Best hypothetical — confirm in Yahoo");
+  await expect(best.getByText("Best move now")).toHaveCount(0);
+  await openDropPicker(page);
+  const compare = section(page, "COMPARE A SPECIFIC DROP");
+  await expect(compare.getByText("Supported replacement exists")).toHaveCount(0);
+  await expect(compare.getByText("Model-supported replacement; Yahoo transaction eligibility is not verified").first()).toBeVisible();
+  await expectAccessible(page);
+});
+
+test("Guardian r1 MAJOR-2: a HYPOTHETICAL_YAHOO_CHECK decision-support option has a non-blank badge, its own Action type filter, and is never labelled actionable", async ({ page }) => {
+  scenario = "add_only";
+  await page.route(isBoard, (route) => {
+    const mode = new URL(route.request().url()).searchParams.get("mode") ?? "this_week";
+    const base = board(mode);
+    const support = base.decision_support as { options: Record<string, unknown>[] } & Record<string, unknown>;
+    const options = support.options.map((option) => option.classification !== "SUPPORTED_ACTION" ? option : {
+      ...option, classification: "HYPOTHETICAL_YAHOO_CHECK", model_classification: "SUPPORTED_ACTION", action_type: "YAHOO_CHECK_REQUIRED",
+      verdict: "HYPOTHETICAL_YAHOO_CHECK", verdict_text: "HYPOTHETICAL - YAHOO CHECK REQUIRED — model-supported add. Model-supported comparison; Yahoo transaction eligibility is not verified.",
+      headline: "HYPOTHETICAL - YAHOO CHECK REQUIRED", user_action: "HYPOTHETICAL - YAHOO CHECK REQUIRED", move_intent: null });
+    return route.fulfill({ json: { ...base, transaction_eligibility: YAHOO_CHECK,
+      decision_support: { ...support, state: "HYPOTHETICAL_YAHOO_CHECK", headline: "1 model-supported comparison; Yahoo transaction eligibility is not verified.", options } } });
+  });
+  await page.goto("/waivers");
+  const list = section(page, "FULL WAIVER LIST");
+  await list.locator("details.waiver-full-list > summary").click();
+  const filter = list.getByLabel("Action type");
+  await expect(filter.locator("option", { hasText: "HYPOTHETICAL - YAHOO CHECK REQUIRED" })).toHaveCount(1);
+  await filter.selectOption("HYPOTHETICAL - YAHOO CHECK REQUIRED");
+  const row = list.locator("tbody tr").filter({ hasText: "Available Center" });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("List group: HYPOTHETICAL - YAHOO CHECK REQUIRED");
+  await expect(row).not.toContainText("SUPPORTED ACTION");
+  await expect(row).not.toContainText(/List group: (ADD ONLY|ADD \+ DROP|MOVE TO IL, THEN ADD)/);
+  await expect(list.locator("tbody tr")).toHaveCount(1);
+  await expectAccessible(page);
+});
+
+test("Guardian r1 MINOR-3: an absent transaction_eligibility fails closed (banner NOT REPORTED, no SUPPORTED ADD main status, hypothetical kicker)", async ({ page }) => {
+  scenario = "add_only";
+  await page.route("**/api/v1/waivers/transactions?**", (route) => {
+    const { transaction_eligibility: _omit, ...rest } = transactions() as Record<string, unknown>;
+    return route.fulfill({ json: rest });
+  });
+  await page.route(isBoard, (route) => {
+    const mode = new URL(route.request().url()).searchParams.get("mode") ?? "this_week";
+    const { transaction_eligibility: _omit, ...rest } = board(mode) as Record<string, unknown>;
+    return route.fulfill({ json: rest });
+  });
+  await page.goto("/waivers");
+  const best = section(page, BEST_HYPOTHETICAL_HEADING);
+  await expect(best.locator(".waiver-move-card").first()).toBeVisible();
+  // QA D-02: no bare actionable chip on a gated card.
+  await expect(best.locator(".waiver-move-card .waiver-action").first()).toHaveText(/^HYPOTHETICAL /);
+  const banner = page.getByTestId("waiver-eligibility-banner");
+  await expect(banner).toHaveCount(1);
+  await expect(banner).toHaveAttribute("data-state", "NOT_REPORTED");
+  await expect(banner).toContainText("HYPOTHETICAL - YAHOO CONFIRMATION REQUIRED");
+  await expect(best.locator(".waiver-move-card .waiver-verdict", { hasText: "SUPPORTED ADD" })).toHaveCount(0);
+  await expect(best.locator(".waiver-move-card .waiver-verdict").first()).toHaveText("HYPOTHETICAL - YAHOO CHECK REQUIRED");
+  await expect(best.locator(".waiver-model-line").first()).toContainText("SUPPORTED ADD");
+  await expect(best.locator(".waiver-kicker").first()).toHaveText("Best hypothetical — confirm in Yahoo");
+  await expect(best.getByText("CONFIRM IN YAHOO BEFORE ACTING")).toHaveCount(0);
+  await expectAccessible(page);
 });
 
 test("expanded team-situation details scroll their tables inside the panel instead of widening the page", async ({ page }) => {

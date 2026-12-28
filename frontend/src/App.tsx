@@ -30,6 +30,7 @@ import { Link, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { ApiError, api } from "./api";
 import { ChampionshipBaseline } from "./ChampionshipBaseline";
 import { WaiverCenter } from "./WaiverCenter";
+import { DailyMatchupCommandCenter } from "./DailyMatchupCommandCenter";
 import { YahooConnect } from "./YahooConnect";
 import { createRoomPoller } from "./roomPolling.js";
 import type { RoomPoller } from "./roomPolling.js";
@@ -74,7 +75,7 @@ function BrandBar({ right }: { right?: React.ReactNode }) {
         <span className="brand-mark"><Activity size={19} strokeWidth={2.5} /></span>
         <span className="brand-name">COURT<span>IQ</span></span>
       </Link>
-      <div className="brandbar-right"><Link className="top-link" to="/waivers">Waiver Center</Link>{right}</div>
+      <div className="brandbar-right"><Link className="top-link" to="/matchup">Daily Matchup</Link><Link className="top-link" to="/waivers">Waiver Center</Link>{right}</div>
     </header>
   );
 }
@@ -1589,5 +1590,5 @@ function QualityLine({ label, value, status }: { label: string; value: string; s
 }
 
 export default function App() {
-  return <Routes><Route path="/" element={<SetupPage />} /><Route path="/waivers" element={<WaiverCenter />} /><Route path="/draft/:sessionId" element={<DraftRoomPage />} /><Route path="*" element={<SetupPage />} /></Routes>;
+  return <Routes><Route path="/" element={<SetupPage />} /><Route path="/waivers" element={<WaiverCenter />} /><Route path="/matchup" element={<DailyMatchupCommandCenter />} /><Route path="/draft/:sessionId" element={<DraftRoomPage />} /><Route path="*" element={<SetupPage />} /></Routes>;
 }

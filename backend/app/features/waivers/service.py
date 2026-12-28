@@ -25,11 +25,13 @@ from app.features.nba.models import (
 from app.features.players.models import LeaguePlayer, PlayerIdentity
 from app.features.players.normalization import _positions
 from app.features.players.service import list_roster_baselines, roster_data_status
+from app.features.waivers import context_cache
 from app.features.waivers.capacity import (
     RosterEntryEvidence,
     analyze_roster_capacity,
     analyze_team_needs,
     coverage_date_from_payload,
+    eligibility_source_of,
     eligible_positions_from_payload,
     lineup_eligible,
     need_order,
@@ -105,6 +107,7 @@ from app.features.waivers.contracts import (
     availability_class,
 )
 from app.features.waivers.decision_support import build_decision_support, measured_production, sample_label
+from app.features.waivers.transaction_gate import gate_board, gate_impact, gate_transactions
 from app.features.waivers.explanation import (
     COMPONENT_NAMES,
     EXPLANATION_GATE,
@@ -126,6 +129,7 @@ from app.features.waivers.production import (
     SEASON_BLEND_LABEL as SEASON_BLEND_LABEL,
     SeasonBucketTotals as SeasonBucketTotals,
     freshness as freshness,
+    freshness_validity,
     log_average as log_average,
     numeric_stats as numeric_stats,
     player_value as player_value,
@@ -170,7 +174,8 @@ BASE_LIMITATIONS = [
 ]
 ACTIONABLE_DECISIONS = {"ADD", "STREAM", "MUST ADD"}
 FILL_SHAPES = {"ADD_ONLY", "MOVE_TO_IL_THEN_ADD"}
-ACTION_RANK = {"ADD_ONLY": 0, "MOVE_TO_IL_THEN_ADD": 0, "ADD_DROP": 0, "WATCH": 1, "HOLD": 2, "INSUFFICIENT_EVIDENCE": 3}
+ACTION_RANK = {"ADD_ONLY": 0, "MOVE_TO_IL_THEN_ADD": 0, "ADD_DROP": 0, "YAHOO_CHECK_REQUIRED": 0, "WATCH": 1, "HOLD": 2,
+    "INSUFFICIENT_EVIDENCE": 3}
 # Full candidate evidence returned per board; the page lists every player through compact decision
 # options and fetches full evidence for one player on demand, so the response stays bounded.
 BOARD_CANDIDATE_LIMIT = 12
@@ -2361,7 +2366,7 @@ def analyze_transactions(ctx: Context) -> TransactionAnalysis:
             "Excluded pairs are excluded from the supported pool; WATCH is a separate subset. Exclusion reason counts can overlap.",
             "Top supported and WATCH lists are limited to five pairs each; all pairs are evaluated.",
         ]
-    return TransactionAnalysis(league_key=ctx.league.league_key, team_key=ctx.team_key,
+    return gate_transactions(TransactionAnalysis(league_key=ctx.league.league_key, team_key=ctx.team_key,
         mode=ctx.mode, generated_at=ctx.now, model_version=MODEL_VERSION,
         decision=decision, decision_reasons=decision_reasons,
         best_transaction=best, top_supported_transactions=supported[:5],
@@ -2381,7 +2386,7 @@ def analyze_transactions(ctx: Context) -> TransactionAnalysis:
         watch_addition_count=watch_count,
         excluded_addition_count=evaluated_additions - supported_additions,
         excluded_addition_reasons=dict(sorted(addition_reasons.items())),
-    )
+    ), capacity)
 
 
 async def get_transactions(session: AsyncSession, league_key: str, team_key: str, mode: Mode) -> TransactionAnalysis:
@@ -2481,8 +2486,37 @@ def classify_availability(
         reason=f"Absent from all {snapshots_expected} current league rosters; not O/OFS/NA.")
 
 
-async def load_context(session: AsyncSession, league_key: str, team_key: str, mode: Mode) -> Context:
-    now = datetime.now(timezone.utc)
+async def load_context(session: AsyncSession, league_key: str, team_key: str, mode: Mode,
+        now: datetime | None = None) -> Context:
+    """The waiver context, shared across heavy reads through the bounded read-only cache (V2.2.1, context_cache)."""
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(WAIVER_TIMEZONE).date()
+    weights = tuple(sorted(validated_weights(get_settings().waiver_weights).items()))
+    if not context_cache.enabled():
+        return await _build_context(session, league_key, team_key, mode, now)
+    if context_cache.refresh_active():
+        context_cache.CACHE.bypass()
+        return await _build_context(session, league_key, team_key, mode, now)
+    data_print = await context_cache.fingerprint(session)
+    key = (league_key, team_key, mode, today, MODEL_VERSION, weights, data_print)
+    payload = context_cache.CACHE.get(key, now=now)
+    if payload is not None:
+        league = await session.get(League, league_key)
+        if league is None:
+            raise HTTPException(404, "Persisted Yahoo league was not found")
+        verify_league_contract(league)
+        ctx = context_cache.loads(payload)
+        ctx.league, ctx.now, ctx.memo = league, now, {}
+        return ctx
+    with freshness_validity() as validity:
+        ctx = await _build_context(session, league_key, team_key, mode, now)
+    if (context_cache.cacheable(ctx) and not context_cache.refresh_active()
+            and await context_cache.fingerprint(session) == data_print):
+        context_cache.CACHE.put(key, context_cache.dumps(ctx), stored_at=now, valid_until=validity.valid_until)
+    return ctx
+
+
+async def _build_context(session: AsyncSession, league_key: str, team_key: str, mode: Mode, now: datetime) -> Context:
     league = await session.get(League, league_key)
     if league is None:
         raise HTTPException(404, "Persisted Yahoo league was not found")
@@ -2541,6 +2575,11 @@ async def load_context(session: AsyncSession, league_key: str, team_key: str, mo
             identities[entry.player_identity_id] = (
                 identity, roster_payload, player_pool_imported_at,
             )
+    # V2.2.1: where each roster player's eligible positions came from (roster entry vs player-pool fallback).
+    eligibility_sources = {
+        entry.player_identity_id: eligibility_source_of(entry.source_payload, identities[entry.player_identity_id][1])
+        for entry in (roster.roster_entries if roster else [])
+    }
     nba_ids = {identity.nba_player_id for identity, _, _ in identities.values() if identity.nba_player_id}
     today = now.astimezone(WAIVER_TIMEZONE).date()
     season_year = league.season or today.year
@@ -2827,13 +2866,17 @@ async def load_context(session: AsyncSession, league_key: str, team_key: str, mo
             injury_note=str(note).strip() or None if note is not None else None,
             coverage_date=coverage_date_from_payload(payload),
             status_label=row.status_label, decision_status_state=row.decision_status_state,
+            eligibility_source=eligibility_sources.get(entry.player_identity_id),
         ))
+    # V2.2.1: weekly adds feed per-transaction-type eligibility, so the acquisition context is built first.
+    acquisition = acquisition_context_for(
+        league, team, now, verify_league_contract(league) if settings_state == "available" else [])
     roster_capacity = analyze_roster_capacity(
         roster_positions=settings.roster_positions if settings else None,
         settings_state=settings_state, roster_state=quality["roster"].state,
         roster_as_of=roster.imported_at if roster else None,
         status_as_of=min((identities[pid][2] for pid in manager_ids if identities[pid][2] is not None), default=None),
-        entries=entries, today=today,
+        entries=entries, today=today, acquisition=acquisition,
     )
     ctx = Context(league, team_key, mode, now, players, manager_ids, slots,
         capacity if positions_valid else None, ready, weights, quality, mapping_worklist,
@@ -2936,8 +2979,7 @@ async def load_context(session: AsyncSession, league_key: str, team_key: str, mo
             + ("Supported adds may use players absent from every current roster." if all_rosters_ready
                 else "Until every snapshot is current, unrostered players are only POTENTIAL TARGETS TO CHECK IN YAHOO.")),
     )
-    ctx.acquisition = acquisition_context_for(
-        league, team, now, verify_league_contract(league) if settings_state == "available" else [])
+    ctx.acquisition = acquisition
     ctx.memo = {}
     return ctx
 
@@ -3184,7 +3226,7 @@ def build_board(ctx: Context, league_key: str, team_key: str, mode: Mode, drop_i
             shown.append(row)
     summary = build_drop_summary(ctx, candidates, drop_id, best_add, top_measured) if drop_id is not None else None
     record_count("candidates", len(candidates))
-    return WaiverBoard(
+    return gate_board(WaiverBoard(
         league_key=league_key, team_key=team_key, mode=mode, generated_at=ctx.now, weights=ctx.weights,
         best_overall_available_id=best_overall.player_id if best_overall else None,
         best_add_for_team_id=best_add.player_id if best_add else None,
@@ -3213,7 +3255,7 @@ def build_board(ctx: Context, league_key: str, team_key: str, mode: Mode, drop_i
         decision_support=decision, evidence_freshness=ctx.evidence_freshness,
         availability_summary=ctx.availability_summary, acquisition_context=ctx.acquisition,
         sample_policy=SAMPLE_POLICY,
-    )
+    ), ctx.roster_capacity)
 
 
 class RecommendationContractError(HTTPException):
@@ -3230,9 +3272,12 @@ def board_recommended_ids(board: WaiverBoard) -> dict[str, list[int]]:
     ids: dict[str, list[int]] = {}
     if board.best_add_for_team_id is not None:
         ids["best_add_for_team_id"] = [board.best_add_for_team_id]
+    if board.model_best_add_for_team_id is not None:
+        ids["model_best_add_for_team_id"] = [board.model_best_add_for_team_id]
     support = board.decision_support
     if support is not None:
-        ids["supported_actions"] = [row.player_id for row in support.options if row.classification == "SUPPORTED_ACTION"]
+        ids["supported_actions"] = [row.player_id for row in support.options
+            if row.classification in {"SUPPORTED_ACTION", "HYPOTHETICAL_YAHOO_CHECK"}]
         ids["best_measured"] = list(support.best_measured_ids)
         ids["groups"] = [group.player_id for group in support.groups if group.player_id is not None]
         ids["watch"] = list(support.watch_ids)
@@ -3262,7 +3307,8 @@ def assert_board_recommendation_invariant(board: WaiverBoard) -> None:
             if pid in eligible or option is None or option.availability_classification not in CHECKABLE_AVAILABILITY:
                 violations.append(f"potential_targets: player {pid} is not an unconfirmed, unrostered player")
         for option in support.options:
-            if option.classification in {"SUPPORTED_ACTION", "BEST_MEASURED_OPTION", "WATCH", "MEASURED"} and (
+            if option.classification in {"SUPPORTED_ACTION", "HYPOTHETICAL_YAHOO_CHECK", "BEST_MEASURED_OPTION", "WATCH",
+                    "MEASURED"} and (
                     option.player_id not in eligible or option.availability_classification not in ACTIONABLE_AVAILABILITY):
                 violations.append(f"decision_support: {option.classification} player {option.player_id} lacks actionable availability")
     if violations:
@@ -3296,7 +3342,7 @@ async def get_impact(session: AsyncSession, league_key: str, team_key: str, play
         raise HTTPException(422, "Drop player must belong to the selected manager roster")
     with record_phase("analyze"):
         candidate = enrich(ctx, player, drop_id)
-    return WaiverImpact(league_key=league_key, team_key=team_key, mode=mode,
+    return gate_impact(WaiverImpact(league_key=league_key, team_key=team_key, mode=mode,
         model_version=MODEL_VERSION, candidate=candidate, comparison=candidate.comparison,
         limitations=BASE_LIMITATIONS + (ctx.roster_capacity.limitations if ctx.roster_capacity else []),
-        roster_capacity=ctx.roster_capacity)
+        roster_capacity=ctx.roster_capacity), ctx.roster_capacity)
