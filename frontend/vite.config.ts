@@ -14,6 +14,9 @@ export default defineConfig({
         target: proxyTarget,
         changeOrigin: true,
         secure: false,
+        // Personal-Use Access (dev/preview only): append the real client to X-Forwarded-For for the private-device check.
+        // The production nginx configuration is separate and unchanged.
+        xfwd: true,
       },
     },
   },

@@ -27,6 +27,7 @@ from app.features.waivers.router import router as waivers_router
 from app.services.nba import importer as nba_importer
 from app.services.nba.client import NbaDataSourceError
 from app.services.yahoo.auth import YahooAuthService
+from owner_support import authorize_owner, configure_owner, write_ready_backup
 from schema_support import create_test_schema, nba_game_ids
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -500,12 +501,15 @@ def test_concurrent_refresh_requests_share_one_job_and_block_other_provider_impo
     assert sum(path.startswith("users;use_login=1") for path in yahoo.paths) == 1
 
 
-def test_progress_rereads_safely_and_only_the_refresh_post_mutates(harness, monkeypatch):
+def test_progress_rereads_safely_and_only_the_refresh_post_mutates(harness, monkeypatch, tmp_path):
     world, sequence, make, engine, sessions = harness
     yahoo, nba = FixtureYahoo(world, sequence), FixtureNba(world, sequence)
     refresh_coordinator.reset()
     make(yahoo, nba, refresh_coordinator)
     monkeypatch.setattr(get_settings(), "waiver_manager_team_key", world.manager)
+    configure_owner(monkeypatch, get_settings())  # V2.3.3.5A: the refresh POST is owner-only
+    # V2.3.3.5A Fix Round 1 (B1): ... and backup-gated like the matchup refresh.
+    monkeypatch.setattr(get_settings(), "refresh_backup_manifest_path", write_ready_backup(tmp_path))
     app = FastAPI()
     app.include_router(waivers_router)
 
@@ -515,6 +519,7 @@ def test_progress_rereads_safely_and_only_the_refresh_post_mutates(harness, monk
     app.dependency_overrides[get_session] = session_override
     try:
         with TestClient(app) as client:
+            authorize_owner(client)
             idle = client.get("/api/v1/waivers/refresh")
             assert idle.status_code == 200 and idle.json()["job"] is None and idle.json()["needs_refresh"]
             started = client.post("/api/v1/waivers/refresh")

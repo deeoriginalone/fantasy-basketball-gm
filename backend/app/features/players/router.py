@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_session
+from app.features.waivers.matchup_refresh import MANUAL_IMPORT_GATES
 from app.core.provider_lock import BUSY_DETAIL, ProviderImportBusy, provider_import_lock
 from app.features.players.contracts import (
     FantasyRosterResponse,
@@ -21,7 +22,7 @@ from app.features.players.service import (
 router = APIRouter(prefix="/api/v1", tags=["Players"])
 
 
-@router.post("/players/import", response_model=PlayerImportResult)
+@router.post("/players/import", response_model=PlayerImportResult, dependencies=MANUAL_IMPORT_GATES)
 async def import_players(
     league_key: str | None = Query(default=None),
     session: AsyncSession = Depends(get_session),

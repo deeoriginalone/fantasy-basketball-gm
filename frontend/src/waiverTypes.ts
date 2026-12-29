@@ -395,7 +395,9 @@ export interface RefreshJob {
   job_id: string;
   state: "RUNNING" | "SUCCEEDED" | "PARTIAL_FAILURE" | "FAILED";
   active: boolean;
-  scope: "ALL" | "FAILED_STAGES";
+  /** V2.3.3.5: the /matchup refresh adds YAHOO_ONLY / NBA_ONLY / YAHOO_THEN_NBA and an idempotency client_request_id. */
+  scope: "ALL" | "FAILED_STAGES" | MatchupRefreshScope;
+  client_request_id?: string | null;
   retry_of: string | null;
   league_key: string;
   team_key: string;
@@ -429,6 +431,46 @@ export interface WaiverRefreshStatus {
   last_complete_refresh_at: string | null;
   last_complete_refresh_source: "refresh_job" | "persisted_evidence" | null;
   checked_at: string;
+}
+
+// V2.3.3.5: the /matchup DATA STATUS & REFRESH contract (GET/POST /api/v1/matchup/refresh).
+export type MatchupRefreshScope = "YAHOO_ONLY" | "NBA_ONLY" | "YAHOO_THEN_NBA";
+export type SourceReadiness = "CURRENT" | "PARTIAL" | "REFRESH_REQUIRED" | "ERROR";
+export interface MatchupRefreshControls {
+  enabled: boolean;
+  backup: { state: "READY" | "NOT_READY" | "NOT_CONFIGURED"; code: string | null; created_at: string | null; age_hours: number | null };
+  available: boolean;
+  blocked_code: string | null;
+  scopes: MatchupRefreshScope[];
+  /** V2.3.3.5A: owner-only authorization (optional so an older backend fails closed in the UI). */
+  owner_authorized?: boolean;
+  owner_configured?: boolean;
+  /** Fix Round 1 F5: synthetic provider mode (local preview only); missing means false. */
+  synthetic_providers?: boolean;
+  /** Personal-Use Access: FBGM_ACCESS_MODE; missing means OWNER_SESSION (unchanged UI); any other value fails closed. */
+  access_mode?: string | null;
+}
+/** V2.3.3.5A: GET/POST/DELETE /api/v1/owner/session (the secret is never returned). */
+export interface OwnerSession { configured: boolean; authorized: boolean; insecure_preview: boolean; access_mode?: string | null }
+export interface MatchupSourceStatus {
+  source: "YAHOO" | "NBA";
+  readiness: SourceReadiness;
+  last_success_at: string | null;
+  last_success_source: string | null;
+  detail: string | null;
+}
+export interface MatchupRefreshStatus {
+  job: RefreshJob | null;
+  already_running: boolean;
+  duplicate_request: boolean;
+  evidence: EvidenceStatus[];
+  needs_refresh: boolean;
+  stale_stages: RefreshStageName[];
+  last_complete_refresh_at: string | null;
+  last_complete_refresh_source: string | null;
+  checked_at: string;
+  controls: MatchupRefreshControls;
+  sources: MatchupSourceStatus[];
 }
 export type NeedLevel = "HIGH" | "MEDIUM" | "COVERED";
 export type OptionGroupKey = "BEST_GUARD" | "BEST_WING_FORWARD" | "BEST_CENTER" | "BEST_MULTI_POSITION" | "BEST_SHORT_TERM" | "BEST_LONGER_TERM";

@@ -54,12 +54,16 @@ def _slot_positions(position: str) -> set[str]:
 
 
 def _slot_accepts(slot: str, player_positions: set[str]) -> bool:
+    """Shared Yahoo slot rule: player labels are literal; only the flex SLOT expands.
+
+    A G slot accepts PG, SG or G labels and an F slot accepts SF, PF or F labels. A player's own G/F label never
+    grants a core slot (G does not grant PG/SG; F does not grant SF/PF).
+    """
     normalized = slot.upper()
     if normalized in {"UTIL", "UT", "BN"}:
         return bool(player_positions)
-    accepted = _slot_positions(normalized)
-    eligible = set().union(*(_slot_positions(position) for position in player_positions)) if player_positions else set()
-    return bool(accepted & eligible)
+    accepted = _slot_positions(normalized) | ({normalized} if normalized in {"G", "F"} else set())
+    return bool(accepted & {str(position).upper() for position in player_positions})
 
 
 def _expanded_slots(roster_positions: list[dict]) -> list[str]:

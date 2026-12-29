@@ -474,3 +474,74 @@ def test_plan_disconnect_cancels_analysis_and_releases_heavy_read_slot(monkeypat
         slot.release()
 
     asyncio.run(exercise_disconnect())
+
+
+# --- V2.3.1: the slot-configuration HTTP 409 states its specific cause (still 409; freshness gate unchanged) ---
+SETTINGS_IMPORTED = datetime(2026, 12, 25, 3, 34, 55, tzinfo=timezone.utc)
+ROSTER_IMPORTED = datetime(2026, 12, 25, 3, 35, 14, tzinfo=timezone.utc)
+
+
+def _slotless_context(settings_state, *, needs_slots=("PG", "C", "UTIL"), settings_as_of=SETTINGS_IMPORTED):
+    context = _context()
+    context.slots = []
+    context.needs_slots = list(needs_slots)
+    context.quality = {
+        "schedule": SimpleNamespace(as_of=IMPORTED),
+        "settings": SimpleNamespace(state=settings_state, as_of=settings_as_of, source="Yahoo settings", detail="x"),
+        "roster": SimpleNamespace(state="stale", as_of=ROSTER_IMPORTED, source="Yahoo rosters", detail="x"),
+    }
+    return context
+
+
+def _slot_error(monkeypatch, context, *, daily=False):
+    from app.features.lineup import service
+
+    async def loaded_context(*args):
+        return context
+
+    monkeypatch.setattr(service, "load_context", loaded_context)
+    with pytest.raises(HTTPException) as error:
+        if daily:
+            asyncio.run(service.get_lineup_analysis(RecordingSession(), LEAGUE, TEAM, TODAY, now=NOW))
+        else:
+            asyncio.run(service.get_lineup_plan(RecordingSession(), LEAGUE, TEAM, now=NOW))
+    return error.value
+
+
+@pytest.mark.parametrize("daily", [False, True])
+def test_stale_settings_409_detail_is_structured_and_specific(monkeypatch, daily):
+    error = _slot_error(monkeypatch, _slotless_context("stale"), daily=daily)
+    assert error.status_code == 409
+    detail = error.detail
+    assert isinstance(detail, dict)
+    assert detail["code"] == "SLOT_SETTINGS_STALE"
+    assert "older than the 24-hour freshness policy" in detail["message"]
+    assert "unavailable or invalid" not in detail["message"]
+    assert detail["field"] == "league_settings.imported_at"
+    assert detail["settings_state"] == "stale"
+    assert detail["settings_imported_at"] == SETTINGS_IMPORTED.isoformat()
+    assert detail["roster_as_of"] == ROSTER_IMPORTED.isoformat()
+    assert detail["freshness_policy"] == "24 hours"
+
+
+def test_missing_settings_409_detail_is_specific(monkeypatch):
+    error = _slot_error(monkeypatch, _slotless_context("missing", needs_slots=(), settings_as_of=None))
+    assert error.status_code == 409
+    assert error.detail["code"] == "SLOT_SETTINGS_MISSING"
+    assert error.detail["settings_imported_at"] is None
+    assert error.detail["field"] == "league_settings"
+
+
+def test_invalid_slot_configuration_409_detail_is_specific_even_when_fresh(monkeypatch):
+    error = _slot_error(monkeypatch, _slotless_context("available", needs_slots=()))
+    assert error.status_code == 409
+    assert error.detail["code"] == "SLOT_SETTINGS_INVALID"
+    assert error.detail["field"] == "league_settings.roster_positions"
+    # A stale import whose roster positions are themselves unusable is reported as invalid, not merely stale.
+    stale_invalid = _slot_error(monkeypatch, _slotless_context("stale", needs_slots=()))
+    assert stale_invalid.detail["code"] == "SLOT_SETTINGS_INVALID"
+
+
+def test_valid_fresh_slot_configuration_is_not_rejected(patched_context):
+    plan = _plan()
+    assert isinstance(plan, LineupPlanResponse)

@@ -39,7 +39,7 @@ from app.features.waivers.contracts import (
     TransactionTypeEligibility,
     OWNER_OBSERVED_RULE_TEXT,
 )
-from app.services.draft.metrics import _selected_position_positions
+from app.services.draft.metrics import eligible_position_labels
 from app.services.draft.player_status import recommendation_eligibility
 from app.services.draft.utility import _maximum_slot_matching, _slot_accepts, _slot_positions
 
@@ -153,9 +153,10 @@ def starting_slot_list(slots: list[RosterSlot]) -> list[str]:
 
 @lru_cache(maxsize=1024)
 def position_set(position: str) -> frozenset[str]:
-    """Canonical core positions for a Yahoo position string; pair comparisons call this hundreds of
-    thousands of times per request, so the parse is cached on the (small) set of distinct strings."""
-    return frozenset(_selected_position_positions(position))
+    """Literal Yahoo position labels (core plus G/F) for a position string; a G/F label never grants a core slot.
+    Pair comparisons call this hundreds of thousands of times per request, so the parse is cached on the (small)
+    set of distinct strings."""
+    return frozenset(eligible_position_labels(position))
 
 
 def player_positions(row: Candidate) -> frozenset[str]:
@@ -183,7 +184,7 @@ def need_order(slot: str) -> tuple[int, str]:
 @lru_cache(maxsize=16384)
 def _matched_slot_indexes(positions: tuple[str, ...], slots: tuple[str, ...]) -> frozenset[int]:
     return frozenset(_maximum_slot_matching(
-        [_selected_position_positions(position) for position in positions], list(slots),
+        [eligible_position_labels(position) for position in positions], list(slots),
     ))
 
 
@@ -396,7 +397,7 @@ def analyze_roster_capacity(
             + " occupy an injury slot, but persisted Yahoo eligibility no longer lists that slot: a possible IL holdover. "
             "Capacity is counted from the saved slots.")
     mismatched = [row for row in assignments if row.slot_kind == "starting" and row.roster_slot
-        and not _slot_accepts(row.roster_slot, _selected_position_positions(row.positions or ""))]
+        and not _slot_accepts(row.roster_slot, eligible_position_labels(row.positions or ""))]
     if mismatched:
         warnings.append("Persisted assignments place " + ", ".join(
             f"{row.player_name} in {row.roster_slot}" for row in mismatched
@@ -764,7 +765,8 @@ def analyze_team_needs(
                 day_slot_games.update(open_today)
                 day += timedelta(days=1)
             day_state = "partial"
-            day_detail = ("Uses persisted per-player schedule rows (coverage PARTIAL; no completeness manifest). A day's open "
+            day_detail = ("Uses persisted per-player schedule rows (coverage PARTIAL; the lineup plan's team-schedule "
+                "completeness check is not applied here). A day's open "
                 "slots are starting slots that no lineup-eligible player with a persisted game can fill; this is not a "
                 "lineup optimizer or start guarantee.")
 

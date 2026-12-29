@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_session
+from app.features.waivers.matchup_refresh import MANUAL_IMPORT_GATES
 from app.core.provider_lock import BUSY_DETAIL, ProviderImportBusy, provider_import_lock
 from app.features.leagues.contracts import LeagueImportResult, LeagueResponse, LeagueTeamResponse
 from app.features.leagues.service import get_imported_leagues, import_manager_leagues
@@ -12,7 +13,7 @@ router = APIRouter(prefix="/api/v1/leagues", tags=["Leagues"])
 single_league_router = APIRouter(prefix="/api/v1/league", tags=["Leagues"])
 
 
-@router.post("/import", response_model=LeagueImportResult)
+@router.post("/import", response_model=LeagueImportResult, dependencies=MANUAL_IMPORT_GATES)
 async def import_leagues(
     session: AsyncSession = Depends(get_session),
 ) -> LeagueImportResult:

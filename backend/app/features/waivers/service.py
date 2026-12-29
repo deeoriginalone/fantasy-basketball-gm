@@ -146,7 +146,7 @@ from app.features.waivers.sample import (
     sample_tier,
     sufficient_sample,
 )
-from app.services.draft.metrics import _category_field, _selected_position_positions
+from app.services.draft.metrics import _category_field, eligible_position_labels
 from app.services.draft.player_status import (
     interpret_yahoo_status,
     recommendation_eligibility,
@@ -863,7 +863,7 @@ def recent_form(logs: list[PlayerGameLog], current_row: NbaPlayerSeasonStats | N
 @lru_cache(maxsize=4096)
 def _matched_positions(positions: tuple[str, ...], slots: tuple[str, ...]) -> int:
     return len(_maximum_slot_matching(
-        [_selected_position_positions(position) for position in positions], list(slots),
+        [eligible_position_labels(position) for position in positions], list(slots),
     ))
 
 
@@ -1244,7 +1244,7 @@ def board_coverage(ctx: Context) -> tuple[WaiverCoverage, list[DataGap]]:
     add_gap(
         "SOURCE_CONTRACT_UNVERIFIED", "Schedule completeness",
         pool_coverage.schedule.source_incomplete.count, pool_coverage.schedule.source_incomplete.total,
-        "Player schedule rows exist, but there is no verified completeness manifest. An empty requested window is UNKNOWN, not a verified zero.",
+        "Player schedule rows exist, but the waiver model does not apply the lineup plan's team-schedule completeness check. An empty requested window is UNKNOWN, not a verified zero.",
     )
     add_gap(
         "SOURCE_CONTRACT_UNVERIFIED", "Unrecognized Yahoo status token",
@@ -1859,7 +1859,8 @@ def evidence_dimensions(ctx: Context, row: Candidate) -> list[EvidenceDimension]
         schedule_state, schedule_text = "STALE", "Stale: schedule import is older than seven days"
     elif schedule.games_remaining is not None:
         schedule_state, schedule_text = "ROWS_PRESENT_PARTIAL", (f"{_game_count(schedule.games_remaining)} in "
-            f"{horizon}: rows present, coverage partial (no completeness manifest)")
+            f"{horizon}: counted from persisted player schedule rows; partial because the waiver model does not apply "
+            "the lineup plan's team-schedule completeness check")
     else:
         schedule_state, schedule_text = "UNKNOWN", f"Unknown in {horizon} ({schedule.diagnostic_reason}); never zero"
     status = row.data_quality.get("status")
@@ -2800,7 +2801,7 @@ async def _build_context(session: AsyncSession, league_key: str, team_key: str, 
                 detail=(
                     f"{schedule.diagnostic_reason}: {schedule.source_row_count} persisted player schedule rows; requested-window zero is not asserted because source completeness is unverified."
                     if schedule.diagnostic_reason == "SCHEDULE_SOURCE_INCOMPLETE"
-                    else "No completeness manifest: coverage PARTIAL with rows, UNKNOWN without rows, never COMPLETE. Off-day means at most five persisted NBA games that date. Opponents are identities, not difficulty estimates."
+                    else "Counted from persisted player schedule rows; the waiver model does not apply the lineup plan's team-schedule completeness check (nba-team-schedule-completeness-v1), so coverage is PARTIAL with rows, UNKNOWN without rows, never COMPLETE. Off-day means at most five persisted NBA games that date. Opponents are identities, not difficulty estimates."
                 )),
             "roster_fit": quality["roster"],
             "acquisition_value": quality["acquisition_value"],
@@ -2901,7 +2902,7 @@ async def _build_context(session: AsyncSession, league_key: str, team_key: str, 
             if selected_value.value is not None else "Player value unavailable: supported Yahoo points modifiers and complete persisted production are required."
         )
         player.reasons.append(
-            f"Persisted schedule: {player.schedule.games_remaining} games, {player.schedule.off_day_games} off-day games; coverage is partial."
+            f"Persisted schedule: {player.schedule.games_remaining} games, {player.schedule.off_day_games} off-day games; coverage is partial (player schedule rows; the lineup plan's team-schedule completeness check is not applied here)."
             if player.schedule.games_remaining is not None else "Schedule is unknown; no zero-game assumption is made."
         )
         if player.opportunity.minutes is not None:

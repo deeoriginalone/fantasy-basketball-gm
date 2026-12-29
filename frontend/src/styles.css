@@ -937,3 +937,319 @@ h1, h2, p { margin-top: 0; }
 .wpm-owner-rule { margin: 6px 0; padding: 6px 10px; border-left: 3px solid #b07d00; background: #fff8e6; font-size: 13px; }
 .wpm-type-chip { display: inline-block; padding: 1px 6px; border: 1px solid #b07d00; border-radius: 3px; background: #fff8e6; color: #6b4a00; font: 600 11px var(--mono); }
 .waiver-move-card.is-owner-rule { border-color: #b07d00; }
+
+/* ---- V2.3 Hybrid Dashboard (/matchup only). Every rule is scoped under .v23-page so the Waiver Center is unchanged. ---- */
+.v23-page .v23-dashboard { padding: 4px 0 8px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+/* Fix Round 1 D-01: the loading status uses the darker muted ink (>= 4.5:1 on the page canvas #f2f5f0). */
+.v23-page .matchup-live { color: #4f5a55; margin: 0 0 6px; }
+/* Fix Round 1 D-04: tighter dashboard spacing so the first BEST MOVES card is in the 1440x1000 first viewport. */
+.v23-page .v23-dashboard .waiver-intro { margin-top: 4px; font-size: 14px; }
+.v23-page .v23-dashboard .matchup-horizon { margin: 0 0 6px; }
+.v23-page .v23-dashboard .matchup-horizon p { margin-top: 3px; }
+.v23-page .v23-dashboard .wpm-freshness { font-size: 13px; line-height: 1.4; }
+.v23-page > .matchup-section { padding: 16px 24px; }
+.v23-page > .matchup-section > h2 { margin-bottom: 8px; }
+.v23-page .v23-acquisition { padding-top: 6px; padding-bottom: 6px; }
+/* QA O-03 (nit): player names in the IL table wrap at spaces, never mid-word. */
+.v23-page .wpm-il-table th[scope="row"] { overflow-wrap: normal; word-break: normal; min-width: 7em; }
+.v23-page .v23-acquisition summary, .v23-page .v23-acquisition > p { line-height: 1.4; }
+.v23-page .v23-card-caveat { margin-top: 2px; color: #6b4200; }
+.v23-page .v23-acquisition > details > summary { cursor: pointer; }
+.v23-page .v23-eyebrow { margin: 0 0 4px; font: 700 11px var(--mono); letter-spacing: .08em; color: #3f5a51; }
+.v23-page .v23-topbar h1 { margin-bottom: 2px; }
+.v23-page .v23-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 8px 0 6px; }
+.v23-page .v23-card { padding: 10px 12px; border: 1px solid #c9d3cc; border-radius: 8px; background: #fff; min-width: 0; }
+.v23-page .v23-card-title { margin: 0; font: 700 11px var(--mono); letter-spacing: .06em; color: #3f5a51; }
+.v23-page .v23-card-value { margin: 4px 0 2px; font-size: 18px; font-weight: 800; color: var(--ink); overflow-wrap: anywhere; }
+.v23-page .v23-card-detail { margin: 0; font-size: 12px; color: #4f5c57; overflow-wrap: anywhere; }
+.v23-page .v23-card[data-level="UNAVAILABLE"] .v23-card-value { color: #4b5563; }
+.v23-page .v23-card[data-level="PARTIAL"] .v23-card-value, .v23-page .v23-card[data-level="STALE"] .v23-card-value { color: #7a4a00; }
+.v23-page .v23-unavailable { margin: 8px 0; }
+.v23-page .v23-missing { margin: 6px 0 0; }
+.v23-page .v23-link-button { padding: 4px 10px; font-size: 13px; font-weight: 700; }
+.v23-page .v23-acquisition p { margin: 0 0 6px; }
+.v23-page .v23-moves { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); align-items: start; }
+.v23-page .v23-move-card { display: flex; flex-direction: column; gap: 6px; }
+.v23-page .v23-move-card[data-actionable="true"] { border-left: 4px solid #1f7a45; }
+.v23-page .v23-move-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.v23-page .v23-move-names { display: flex; flex-direction: column; gap: 2px; margin: 0; font-size: 15px; }
+.v23-page .v23-move-drop { font-weight: 600; color: #4f5c57; }
+.v23-page .v23-move-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; margin: 0; }
+.v23-page .v23-move-badge { padding: 2px 8px; border: 1px solid #b7791f; border-radius: 999px; font-size: 12px; font-weight: 700; color: #6b4200; background: #fff8e6; }
+.v23-page .v23-move-figures { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0; }
+.v23-page .v23-move-figures dt { font: 700 11px var(--mono); letter-spacing: .05em; color: #3f5a51; }
+.v23-page .v23-move-figures dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.v23-page .v23-move-figures small { display: block; font-weight: 400; color: #4f5c57; }
+.v23-page .v23-move-why, .v23-page .v23-move-next { margin: 0; font-size: 13px; }
+/* V2.3.1: compact MODEL / LINEUP / BLOCKER evidence labels on each move card (text, never colour only). */
+.v23-page .v231-move-evidence { display: grid; gap: 2px; margin: 0; font-size: 12px; }
+.v23-page .v231-move-evidence > div { display: flex; gap: 6px; min-width: 0; }
+.v23-page .v231-move-evidence dt { font: 700 11px var(--mono); letter-spacing: .05em; color: #3f5a51; flex: none; }
+.v23-page .v231-move-evidence dd { margin: 0; overflow-wrap: anywhere; }
+.v23-page .v231-potential-heading { margin: 8px 0 4px; font-size: 14px; letter-spacing: .04em; }
+.v23-page .v231-roster-state { margin: 0 0 8px; }
+.v23-page .v231-roster-state p { margin: 0; }
+.v23-page .v231-analysis-failure { display: block; }
+.v23-page .v231-analysis-failure p { margin: 0 0 4px; }
+/* Live axe finding: muted lines inside the error notice need >= 4.5:1 on #fff4f0. */
+.v23-page .v231-analysis-failure .muted { color: #5b2a23; }
+.v23-page .v231-technical > summary { cursor: pointer; font-weight: 700; }
+.v23-page .v231-cannot-evaluate p { margin: 4px 0; }
+/* Live finding: inside the flex no-move notice the evidence block takes its own full-width row. */
+.v23-page .wpm-no-move:has(> .v231-cannot-evaluate) { flex-wrap: wrap; }
+.v23-page .wpm-no-move > .v231-cannot-evaluate { flex: 1 1 100%; }
+.v23-page .v23-move-why strong, .v23-page .v23-move-next strong { font: 700 11px var(--mono); letter-spacing: .05em; margin-right: 4px; }
+.v23-page .v23-move-details > summary, .v23-page .v23-all-opportunities > summary, .v23-page .v23-manage-il > summary { cursor: pointer; font-weight: 700; }
+.v23-page .v23-all-opportunities { margin-top: 12px; }
+
+/* One status system: readable text on a tinted background (contrast >= 4.5:1); colour is never the only signal. */
+.v23-page .v23-status { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid; font-size: 12px; font-weight: 800; letter-spacing: .02em; }
+.v23-page .v23-status-supported { color: #14532d; background: #e3f6e8; border-color: #2f855a; }
+.v23-page .v23-status-yahoo { color: #6b3d00; background: #fff4d6; border-color: #b7791f; }
+.v23-page .v23-status-watch { color: #1e3a8a; background: #e6efff; border-color: #3b6fd1; }
+.v23-page .v23-status-blocked { color: #7f1d1d; background: #fbe9e7; border-color: #c26b6b; }
+.v23-page .v23-status-unavailable { color: #374151; background: #eef0f2; border-color: #8a929c; }
+/* V2.3.3.4: Category U (model supported, lineup impact unverified) — the yahoo/watch look, dashed border; the label text always says it. */
+.v23-page .v23-status-unverified { color: #6b3d00; background: #fff4d6; border-color: #b7791f; border-style: dashed; }
+.wpm-category-u > th { border-left: 4px dashed #b7791f; }
+.wpm-category-u { background: #fffaf0; }
+/* V2.3.3.4: owner roster-changed flag, banner and two-step reconciliation. */
+.v23-page .v2334-roster-flag { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0 12px; font-size: 13px; }
+.v23-page .v2334-roster-flag label { font-weight: 700; }
+.v23-page .v2334-reconcile { flex: 1 1 100%; }
+.v23-page .v2334-reconcile p { margin: 0 0 6px; }
+.v23-page .v2334-roster-changed { display: block; font-size: 13px; border-width: 2px; }
+.v23-page .v2334-roster-changed p { margin: 0 0 6px; }
+.v23-page .v2334-roster-changed ul { margin: 0 0 6px; }
+.v23-page .v2334-roster-flag-cleared { color: #14532d; border-color: #2f855a; background: #e3f6e8; }
+
+/* Roster: one compact table, no horizontal overflow at 1440 px. */
+.v23-page .v23-roster-note { font-size: 13px; }
+.v23-page .v23-roster-table { table-layout: fixed; width: 100%; }
+.v23-page .v23-roster-table th, .v23-page .v23-roster-table td { overflow-wrap: anywhere; vertical-align: top; }
+.v23-page .v23-roster-table thead th:nth-child(1) { width: 17%; }
+.v23-page .v23-roster-table thead th:nth-child(2) { width: 9%; }
+.v23-page .v23-roster-table thead th:nth-child(3) { width: 8%; }
+.v23-page .v23-roster-table thead th:nth-child(4) { width: 16%; }
+.v23-page .v23-roster-table thead th:nth-child(5) { width: 7%; }
+.v23-page .v23-roster-table thead th:nth-child(6) { width: 13%; }
+.v23-page .v23-roster-table thead th:nth-child(7) { width: 13%; }
+.v23-page .v23-roster-table thead th:nth-child(8) { width: 17%; }
+.v23-page .v23-roster-table select { max-width: 100%; }
+.v23-page .v23-roster-table tbody tr.roster-row { cursor: pointer; }
+.v23-page .v23-roster-table tbody tr.roster-row:nth-of-type(4n+1) { background: #f7faf7; }
+.v23-page .v23-roster-table tbody tr.roster-row:hover, .v23-page .v23-roster-table tbody tr.roster-row.is-open { background: #eef5ef; }
+.v23-page .v23-roster-table tr[data-protection="PROTECTED"] th { box-shadow: inset 3px 0 0 #2f855a; }
+.v23-page .v23-roster-table small { display: block; color: #4f5c57; }
+.v23-page .v23-row-action { display: block; margin-top: 4px; padding: 2px 8px; font-size: 12px; }
+.v23-page .v23-detail-facts { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+
+/* IL strategy: compact summary first; the full read-only analysis is behind MANAGE IL STRATEGY. */
+.v23-page .v23-il-summary { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 8px; }
+.v23-page .v23-il-summary li { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 10px; border: 1px solid #c9d3cc; border-radius: 6px; background: #fff; }
+.v23-page #wpm-il-strategy:focus { outline: 3px solid #4e9b7e; outline-offset: 2px; }
+
+@media (max-width: 1100px) {
+  .v23-page .v23-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .v23-page .v23-cards { grid-template-columns: 1fr; }
+}
+/* V2.3: muted text placed directly on the page background inside ADVANCED ANALYSIS needs >= 4.5:1 contrast. */
+.v23-page .v23-advanced > .muted { color: #4f5a55; }
+.v23-page .v23-scenario-c { grid-column: 1 / -1; }
+
+/* V2.3.2 Phase O — compact MODEL PERFORMANCE section on /matchup (collapsed by default). */
+.v232-mp h2 { font-size: 1.05rem; margin: 6px 0; }
+.v232-mp h3 { font-size: .9rem; margin: 14px 0 6px; }
+.v232-mp h4 { font-size: .85rem; margin: 10px 0 4px; }
+.v232-mp-status { font-weight: 600; }
+.v232-mp-table { border-collapse: collapse; font-size: .85rem; width: 100%; }
+.v232-mp-table caption { caption-side: top; text-align: left; font-weight: 600; padding-bottom: 6px; }
+.v232-mp-table th, .v232-mp-table td { border-bottom: 1px solid #d5dbd8; padding: 4px 8px; text-align: left; vertical-align: top; }
+.v232-mp-table td.v232-mp-none { color: #4f5a55; }
+.v232-mp-hint { display: block; font-weight: 400; font-size: .75rem; color: #4f5a55; }
+.v232-mp-span { display: block; font-weight: 400; font-size: .72rem; color: #4f5a55; }
+.v232-mp-label { display: inline-block; font-size: .68rem; font-weight: 700; letter-spacing: .03em; border: 1px solid #8a9690; border-radius: 3px; padding: 0 4px; color: #2f3a35; }
+.v232-mp-cf-label { font-weight: 700; }
+.v232-mp-completeness { margin: 0; padding-left: 18px; font-size: .85rem; }
+.v232-mp .muted, .v232-mp dt, .v232-mp .matchup-facts dt { color: #4f5a55; }
+/* own class (not .matchup-advanced) so existing selectors for ADVANCED ANALYSIS keep matching exactly one element */
+.v232-model-performance > summary { cursor: pointer; font-weight: 800; letter-spacing: .04em; margin: 16px 0 10px; }
+
+/* ---- V2.3.3.5 decision-first command center (/matchup only; scoped under .v2335-page). Text always carries the meaning;
+   colour is a secondary cue. ---- */
+.v23-page.v2335-page > .matchup-section { padding: 12px 20px; }
+.v23-page.v2335-page > .matchup-section > h2 { margin: 0 0 8px; font-size: 15px; letter-spacing: .06em; }
+.v23-page.v2335-page .v2335-topbar { margin-bottom: 0; padding-bottom: 4px; }
+.v23-page.v2335-page .v2335-topbar h1 { font-size: 24px; margin: 2px 0; }
+.v23-page.v2335-page .v2335-topbar .wpm-subtitle { margin: 0; }
+.v23-page.v2335-page .v2335-intro { margin: 2px 0 4px; font-size: 13px; color: #4f5a55; }
+.v23-page.v2335-page .matchup-live:empty { display: none; }
+/* 1. DATA STATUS & REFRESH */
+.v23-page.v2335-page .v2335-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; }
+.v23-page.v2335-page .v2335-sources { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; min-width: 0; }
+.v23-page.v2335-page .v2335-sources p { margin: 0; font-size: 13px; }
+.v23-page.v2335-page .v2335-label { font: 700 11px var(--mono); letter-spacing: .05em; color: #3f5a51; margin-right: 6px; }
+.v23-page.v2335-page .v2335-readiness { font-size: 12px; font-weight: 800; padding: 1px 6px; border-radius: 4px; border: 1px solid #8a929c; color: #374151; background: #eef0f2; }
+.v23-page.v2335-page .v2335-readiness[data-readiness="CURRENT"] { color: #14532d; background: #e3f6e8; border-color: #2f855a; }
+.v23-page.v2335-page .v2335-readiness[data-readiness="PARTIAL"] { color: #6b3d00; background: #fff4d6; border-color: #b7791f; }
+.v23-page.v2335-page .v2335-readiness[data-readiness="REFRESH_REQUIRED"], .v23-page.v2335-page .v2335-readiness[data-readiness="ERROR"] { color: #7f1d1d; background: #fbe9e7; border-color: #c26b6b; }
+.v23-page.v2335-page .v2335-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.v23-page.v2335-page .v2335-actions .button { padding: 5px 10px; font-size: 13px; min-height: 0; }
+/* Fix Round 1 UX-9: disabled refresh buttons LOOK disabled (no filled primary) while keeping readable contrast (#4a5450 on #eef1ef ≈ 7:1). */
+.v23-page.v2335-page .v2335-actions .button:disabled { cursor: not-allowed; opacity: 1; background: #eef1ef; color: #4a5450; border: 1px dashed #8a948f; box-shadow: none; }
+.v23-page.v2335-page .v2335-reason { grid-column: 1 / -1; margin: 0; font-size: 13px; min-height: 0; }
+.v23-page.v2335-page .v2335-result-failed, .v23-page.v2335-page .v2335-result-partial { font-weight: 700; color: #7f1d1d; }
+.v23-page.v2335-page .v2335-result-success { font-weight: 700; color: #14532d; }
+.v23-page.v2335-page .v2335-result-running, .v23-page.v2335-page .v2335-still { font-weight: 700; color: #1e3a8a; }
+.v23-page.v2335-page .v2335-footnote { grid-column: 1 / -1; margin: 0; font-size: 12px; color: #4f5a55; }
+/* V2.3.3.5A owner controls: inline lock button sized to the footnote line; compact unlock form row. */
+.v23-page.v2335-page .v2335-footnote .v2335a-lock { padding: 0 8px; font-size: 12px; min-height: 0; line-height: 1.4; }
+.v23-page.v2335-page form.v2335a-owner { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; font-size: 13px; }
+.v23-page.v2335-page form.v2335a-owner input { max-width: 16rem; padding: 3px 6px; font-size: 13px; }
+.v23-page.v2335-page form.v2335a-owner .button { padding: 4px 10px; font-size: 13px; min-height: 0; }
+/* Fix Round 1 F5: synthetic provider badge (only in synthetic preview mode); F1 status-check row (only after an unconfirmed start). */
+.v23-page.v2335-page .v2335a-synthetic { grid-column: 1 / -1; margin: 0; padding: 3px 8px; font-size: 12px; color: #7c2d12; background: #fff7ed; border: 2px solid #c2410c; border-radius: 4px; }
+.v23-page.v2335-page .v2335a-unconfirmed { grid-column: 1 / -1; margin: 0; font-size: 12px; }
+.v23-page.v2335-page .v2335a-unconfirmed .button { padding: 2px 8px; font-size: 12px; min-height: 0; }
+.v23-page.v2335-page .v2335-progress { grid-column: 1 / -1; font-size: 13px; }
+.v23-page.v2335-page .v2335-status-error { margin: 0; color: #7f1d1d; font-size: 13px; }
+.v23-page.v2335-page .v2335-controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 18px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.v23-page.v2335-page .v2335-controls .matchup-horizon { flex: 1 1 520px; margin: 0; min-width: 0; }
+.v23-page.v2335-page .v2335-controls .matchup-horizon p { margin: 2px 0 0; font-size: 13px; }
+.v23-page.v2335-page .v2335-controls .v2334-roster-flag { flex: 0 1 auto; margin: 0; }
+.v23-page.v2335-page .v2335-controls > .v23-card { flex: 0 1 260px; padding: 6px 10px; }
+.v23-page.v2335-page .v2335-controls > .v23-card .v23-card-value { font-size: 15px; margin: 2px 0; }
+.v23-page.v2335-page .v2334-roster-changed { margin-top: 8px; }
+/* Confirmation dialog */
+.v2335-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; background: rgba(16, 46, 40, .45); }
+.v2335-dialog { width: min(520px, 100%); padding: 18px 20px; border-radius: 10px; background: #fff; box-shadow: 0 12px 40px rgba(0, 0, 0, .25); }
+.v2335-dialog h3 { margin: 0 0 8px; font-size: 18px; }
+.v2335-dialog p { margin: 0 0 8px; font-size: 14px; line-height: 1.45; }
+.v2335-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.v2335-dialog :focus-visible { outline: 3px solid var(--forest); outline-offset: 3px; }
+.v23-page.v2335-page .v2335-primary { background: var(--forest); color: #fff; border-color: var(--forest); }
+.v23-page.v2335-page .v2335-primary:disabled { background: #eef1ef; color: #4a5450; border: 1px dashed #8a948f; }
+/* Decision readiness badge (text label always present). */
+.v23-page.v2335-page .v2335-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid #8a929c; font-size: 11px; font-weight: 800; letter-spacing: .03em; color: #374151; background: #eef0f2; }
+.v23-page.v2335-page .v2335-badge[data-readiness="READY"] { color: #14532d; background: #e3f6e8; border-color: #2f855a; }
+.v23-page.v2335-page .v2335-badge[data-readiness="CONDITIONAL"] { color: #6b3d00; background: #fff4d6; border-color: #b7791f; border-style: dashed; }
+.v23-page.v2335-page .v2335-badge[data-readiness="BLOCKED"] { color: #7f1d1d; background: #fbe9e7; border-color: #c26b6b; }
+/* 2. TODAY'S ACTION CENTER */
+.v23-page.v2335-page .v2335-action-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.v23-page.v2335-page .v2335-action-card { height: 100%; padding: 10px 12px; border: 1px solid #d5ddd7; border-radius: 8px; background: #fff; display: flex; flex-direction: column; gap: 3px; }
+.v23-page.v2335-page .v2335-action-card p { margin: 0; }
+.v23-page.v2335-page .v2335-kind { font: 700 11px var(--mono); letter-spacing: .06em; color: #3f5a51; }
+.v23-page.v2335-page .v2335-action { margin: 0; font-size: 18px; line-height: 1.25; overflow-wrap: anywhere; }
+.v23-page.v2335-page .v2335-impact .v2335-fp { font-weight: 800; font-size: 14px; }
+.v23-page.v2335-page .v2335-impact .v2335-starts { font-size: 13px; color: #4f5c57; }
+.v23-page.v2335-page .v2335-reason { font-size: 13px; }
+.v23-page.v2335-page .v2335-action-card .v2335-reason { color: #2f3a35; }
+.v23-page.v2335-page .v2335-readiness-line, .v23-page.v2335-page .v2335-next { font-size: 12px; }
+/* 3. BEST MOVES THIS WEEK */
+.v23-page.v2335-page .v2335-acq-strategy { margin: 0 0 6px; font-size: 13px; }
+.v23-page.v2335-page .v23-move-figures .v23-move-secondary dd { font-size: 16px; }
+.v23-page.v2335-page .v2335-sign { font-weight: 700; color: #2f3a35; }
+.v23-page.v2335-page .v2335-readiness-reason, .v23-page.v2335-page .v2335-move-meta { margin: 0; font-size: 12px; }
+.v23-page.v2335-page .v2335-alternatives h3 { margin: 12px 0 4px; font-size: 13px; letter-spacing: .05em; }
+.v23-page.v2335-page .v2335-alt-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.v23-page.v2335-page .v2335-alt { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) auto minmax(0, 2fr); gap: 4px 10px; align-items: baseline; padding: 6px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.v23-page.v2335-page .v2335-alt > * { min-width: 0; overflow-wrap: anywhere; }
+.v23-page.v2335-page .v2335-all-pointer { font-size: 12px; margin: 8px 0 0; }
+.v23-page.v2335-page .v2335-acq-details { margin-top: 8px; font-size: 13px; }
+.v23-page.v2335-page .v2335-acq-details .v23-cards { grid-template-columns: minmax(0, 360px); }
+.v23-page.v2335-page .v2335-impact-table { margin: 6px 0; }
+/* 4. MY ROSTER (7 columns) */
+.v23-page.v2335-page .v2335-roster-table thead th:nth-child(1) { width: 20%; }
+.v23-page.v2335-page .v2335-roster-table thead th:nth-child(2) { width: 9%; }
+.v23-page.v2335-page .v2335-roster-table thead th:nth-child(3) { width: 17%; }
+.v23-page.v2335-page .v2335-roster-table thead th:nth-child(4) { width: 17%; }
+.v23-page.v2335-page .v2335-roster-table thead th:nth-child(5) { width: 14%; }
+.v23-page.v2335-page .v2335-roster-table thead th:nth-child(6) { width: 9%; }
+.v23-page.v2335-page .v2335-roster-table thead th:nth-child(7) { width: 14%; }
+.v23-page.v2335-page .v2335-roster-table thead th:nth-child(8) { width: auto; }
+.v23-page.v2335-page .v2335-row-actions { margin: 0 0 6px; }
+.v23-page.v2335-page .v2335-row-actions .v23-row-action { display: inline-block; margin: 0 0 0 6px; }
+/* 5. WEEKLY OPPORTUNITIES */
+.v23-page.v2335-page .v2335-weekly-note { margin: 0 0 6px; font-size: 13px; }
+.v23-page.v2335-page .v2335-window-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* 6. ADVANCED ANALYSIS */
+.v23-page.v2335-page .v2335-advanced-title { display: inline; font-size: 15px; letter-spacing: .06em; margin: 0; }
+.v23-page.v2335-page .v23-advanced > summary { cursor: pointer; padding: 10px 20px; }
+@media (max-width: 1100px) {
+  .v23-page.v2335-page .v2335-action-cards { grid-template-columns: 1fr; }
+  .v23-page.v2335-page .v2335-toolbar { grid-template-columns: 1fr; }
+  .v23-page.v2335-page .v2335-actions { justify-content: flex-start; }
+  .v23-page.v2335-page .v2335-alt { grid-template-columns: 1fr; }
+}
+.v23-page.v2335-page .v2335-topbar .wpm-subtitle, .v23-page.v2335-page .v2335-topbar .waiver-team { display: inline-block; margin: 0 12px 0 0; font-size: 13px; }
+.v23-page.v2335-page .v2335-alt-list { display: grid; gap: 6px; }
+.v23-page.v2335-page .v2335-alt-card { padding: 8px 12px; gap: 3px; font-size: 13px; }
+.v23-page.v2335-page .v2335-alt-card .v23-move-names { flex-direction: row; gap: 10px; font-size: 14px; }
+.v23-page.v2335-page .v2335-alt-card .v23-move-figures .v23-move-secondary dd { font-size: 14px; }
+/* V2.3.3.5 compact first viewport: window, roster flag and two status cards share one grid row. */
+.v23-page.v2335-page .v2335-controls { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 1.1fr); gap: 8px 14px; }
+.v23-page.v2335-page .v2335-controls > * { min-width: 0; }
+.v23-page.v2335-page .v2335-controls .wpm-horizon-options { gap: 4px 12px; font-size: 13px; }
+.v23-page.v2335-page .v2335-controls .wpm-horizon-label { flex-basis: 100%; }
+.v23-page.v2335-page .v2335-controls .v2334-roster-flag { align-items: flex-start; font-size: 12px; }
+.v23-page.v2335-page .v2335-controls > .v23-card .v23-card-detail { font-size: 11px; }
+.v23-page.v2335-page .v2335-status .v23-missing { margin: 4px 0 0; }
+.v23-page.v2335-page .v2335-status .v23-missing .button { padding: 4px 10px; font-size: 12px; }
+.v23-page.v2335-page .v2335-status { padding-top: 12px; padding-bottom: 12px; }
+@media (max-width: 1100px) {
+  .v23-page.v2335-page .v2335-controls { grid-template-columns: 1fr 1fr; }
+}
+/* ---- V2.3.3.5 Fix Round 1 (owner visual review): shorter page, one line per alternative, quiet details. ---- */
+.v23-page.v2335-page .v2335-evidence-line { margin: 2px 0; font-size: 13px; }
+.v23-page.v2335-page .v2335-evidence-line .v23-card-value { text-transform: uppercase; font-size: 13px; }
+.v23-page.v2335-page .v2335-see-best { font-size: 12px; font-weight: 700; color: var(--forest); }
+.v23-page.v2335-page .v2335-see-best:focus-visible, .v23-page.v2335-page .v2335-alt-why > summary:focus-visible { outline: 3px solid var(--forest); outline-offset: 2px; }
+.v23-page.v2335-page .v2335-best-header { margin: 0 0 8px; padding: 0; border: 0; background: none; }
+.v23-page.v2335-page .v2335-best-header > p { margin: 0 0 2px; font-size: 13px; }
+.v23-page.v2335-page .v2335-best-notice { font-size: 14px; }
+.v23-page.v2335-page .v2335-best-details { font-size: 12px; margin: 2px 0 0; }
+.v23-page.v2335-page .v2335-best-details > summary { color: #3f5a51; }
+.v23-page.v2335-page .v2335-next-short { margin: 0; font-size: 12px; }
+.v23-page.v2335-page .v2335-alt-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.v23-page.v2335-page .v2335-alt-line > * { min-width: 0; overflow-wrap: anywhere; }
+.v23-page.v2335-page .v2335-alt-card .v2335-alt-names { display: inline; margin: 0; font-size: 14px; }
+.v23-page.v2335-page .v2335-alt-figures { font-size: 13px; font-weight: 700; }
+.v23-page.v2335-page .v2335-alt-reason { font-size: 12px; }
+.v23-page.v2335-page .v2335-alt-why { font-size: 12px; margin: 2px 0 0; }
+.v23-page.v2335-page .v2335-alt-card { padding: 5px 10px; }
+.v23-page.v2335-page .v2335-mini-badge { display: inline-block; padding: 0 6px; border: 1px dashed #8a929c; border-radius: 4px; font: 700 10px var(--mono); letter-spacing: .04em; color: #4a5450; background: #f4f5f4; }
+.v23-page.v2335-page .v2335-about-table { font-size: 12px; margin: 0 0 6px; }
+.v23-page.v2335-page .v2335-subsection > h3 { margin: 0 0 8px; font-size: 14px; letter-spacing: .05em; }
+/* Fix Round 1 UX-11: a shorter first viewport — tighter section spacing, one-line window summary, full-width primary move rows
+   (names + badges on the left, the FP impact and usable starts on the right). */
+.v23-page.v2335-page > .matchup-section { margin-bottom: 12px; }
+.v23-page.v2335-page .v2335-controls .wpm-horizon-label { flex-basis: auto; }
+.v23-page.v2335-page .v2335-controls .matchup-horizon p { display: inline; margin: 0 10px 0 0; }
+.v23-page.v2335-page .v2335-controls > .v23-card { padding: 6px 10px; }
+.v23-page.v2335-page .v2335-action-card { gap: 2px; padding: 8px 12px; }
+.v23-page.v2335-page .wpm-moves.v23-moves { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.v23-page.v2335-page .wpm-moves > article.v23-move-card { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 2px 18px; padding: 8px 14px;
+  grid-template-areas: "head figures" "reason figures" "meta figures" "next figures" "details details"; align-items: start; }
+.v23-page.v2335-page .wpm-moves > article.v23-move-card > .v23-move-head { grid-area: head; flex-wrap: wrap; justify-content: flex-start; align-items: baseline; gap: 4px 12px; }
+.v23-page.v2335-page .wpm-moves > article.v23-move-card .v23-move-names { flex-direction: row; flex-wrap: wrap; gap: 2px 12px; font-size: 17px; }
+.v23-page.v2335-page .wpm-moves > article.v23-move-card > .v23-move-figures { grid-area: figures; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 4px 14px; }
+.v23-page.v2335-page .wpm-moves > article.v23-move-card > .v2335-readiness-reason { grid-area: reason; }
+.v23-page.v2335-page .wpm-moves > article.v23-move-card > .v2335-move-meta { grid-area: meta; }
+.v23-page.v2335-page .wpm-moves > article.v23-move-card > .v2335-next-short { grid-area: next; }
+.v23-page.v2335-page .wpm-moves > article.v23-move-card > .v23-move-details { grid-area: details; }
+.v23-page.v2335-page .v23-move-figures .v2335-fp-big { display: block; font-size: 18px; font-weight: 800; line-height: 1.25; }
+.v23-page.v2335-page .v23-move-figures .v23-move-secondary small { font-size: 11px; line-height: 1.35; }
+.v23-page.v2335-page .v23-move-figures .v23-move-primary dd { font-size: 14px; }
+@media (max-width: 900px) {
+  .v23-page.v2335-page .wpm-moves > article.v23-move-card { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "figures" "reason" "meta" "next" "details"; }
+}
+/* Fix Round 1: the stand-alone "cannot be evaluated" notice keeps its evidence at full width (V2.3.1 live finding). */
+.v23-page .v231-cannot-evaluate-notice > .v231-cannot-evaluate { flex: 1 1 100%; }
+/* Fix Round 3 DQ-5: the per-source backend detail sits on its own short line under the source row. */
+.v2335-source .v2335-source-detail { display: block; font-size: 12px; line-height: 1.35; margin-left: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* V2.3.3.5A Fix Round 1c: Waiver Center synthetic-provider badge (only in synthetic preview mode). */
+.waiver-refresh .waiver-synthetic-badge { margin: 4px 0; padding: 3px 8px; font-size: 12px; color: #7c2d12; background: #fff7ed; border: 2px solid #c2410c; border-radius: 4px; overflow-wrap: anywhere; }
+.waiver-refresh .waiver-access-blocked { margin: 4px 0; font-weight: 600; color: #7f1d1d; overflow-wrap: anywhere; }

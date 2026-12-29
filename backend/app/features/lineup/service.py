@@ -46,7 +46,14 @@ from app.features.lineup.contracts import (
     ScheduleCompletenessSummary,
     SuggestedChange,
 )
-from app.features.lineup.optimizer import LineupPlayer, OptimizationResult, optimize_lineup
+from app.features.lineup.optimizer import (
+    LineupPlayer,
+    OptimizationResult,
+    PlayerAssignment,
+    optimize_lineup,
+    positions_accept_slot,
+    status_excluded,
+)
 from app.features.leagues.models import League, Team
 from app.features.nba.models import NbaGame, NbaTeam, PlayerSchedule
 from app.features.players.models import FantasyTeam, LeaguePlayer, PlayerIdentity, RosterEntry
@@ -170,6 +177,25 @@ def validate_analysis_date(target_date: date, today: date | None = None) -> None
     current = today or fantasy_date()
     if target_date < current or target_date > current + timedelta(days=PLAN_WINDOW_DAYS - 1):
         raise HTTPException(422, "date must be from today through 13 days ahead in America/Los_Angeles")
+
+
+def _open_slot_reason(slot: str, assignments: Iterable[PlayerAssignment]) -> str:
+    """Explain an open starting slot without denying an eligible starter who already fills another slot."""
+    if any(positions_accept_slot(slot, item.positions) for item in assignments):
+        return (
+            "Every supported player with a persisted, date-specific regular-season game who is Yahoo-eligible "
+            "for this slot already fills another starting slot; no additional player can fill it."
+        )
+    return "No supported player has a persisted, date-specific regular-season game and matching Yahoo eligibility."
+
+
+def _bench_reason(item: LineupPlayer) -> str:
+    """D-2: a player excluded by his saved Yahoo status is explained by that status (no return date is inferred)."""
+    if status_excluded(item):
+        code = (item.yahoo_status or "").strip().upper()
+        return (f"Not started: saved Yahoo status {code} excludes this player from lineup recommendations."
+            if code else "Not started: the saved Yahoo status classification excludes this player from lineup recommendations.")
+    return "The exact assignment preferred other supported players or this player could not fill an open eligible slot."
 
 
 def build_plan(
@@ -327,7 +353,13 @@ def _assemble_plan(
         contract_players[str(internal_id)] = candidate
 
     optimizer_players.sort(key=lambda row: (row.player_id, row.player_name))
-    result: OptimizationResult = optimize_lineup(list(getattr(context, "slots", [])), optimizer_players)
+    # R-1: the saved Yahoo roster slots (the latest roster import; no future Yahoo lineup is persisted, so every
+    # plan date uses them) only break exact ties of the primary objective.
+    result: OptimizationResult = optimize_lineup(
+        list(getattr(context, "slots", [])),
+        optimizer_players,
+        saved_slots={str(player_id): slot for player_id, slot in roster_slot_by_id.items()},
+    )
     response_assignments = [_contract_assignment(item) for item in result.assignments]
     selected_ids = {row.player_id for row in result.assignments}
     bench: list[ContractAssignment] = []
@@ -348,7 +380,7 @@ def _assemble_plan(
                 player_id=item.player_id,
                 player_name=item.player_name,
                 action="BENCH",
-                reason="The exact assignment preferred other supported players or this player could not fill an open eligible slot.",
+                reason=_bench_reason(item),
             ))
     for item in result.assignments:
         changes.append(SuggestedChange(
@@ -391,7 +423,7 @@ def _assemble_plan(
             "eligibility or identity evidence is unknown; they are not confirmed opportunities."
         )
     if not getattr(context, "slots", []):
-        raise HTTPException(409, "Persisted Yahoo starting-slot configuration is unavailable or invalid.")
+        raise slot_configuration_error(context)
     # V2.2: the shared Yahoo transaction eligibility and slot-coverage date (read-only; never changes assignments).
     transaction_eligibility = getattr(capacity, "transaction_eligibility", None) if capacity else None
     if transaction_eligibility is not None and transaction_eligibility.state != "CLEAR":
@@ -445,10 +477,7 @@ def _assemble_plan(
         recommended_starters=response_assignments,
         recommended_bench=bench,
         open_starting_slots=[
-            OpenStartingSlot(
-                slot=slot,
-                reason="No supported player has a persisted, date-specific regular-season game and matching Yahoo eligibility.",
-            )
+            OpenStartingSlot(slot=slot, reason=_open_slot_reason(slot, result.assignments))
             for slot in result.open_starting_slots
         ],
         suggested_changes=changes,
@@ -876,12 +905,62 @@ def planning_window(today: date) -> list[date]:
     return [today + timedelta(days=offset) for offset in range(PLAN_WINDOW_DAYS)]
 
 
+SETTINGS_FRESHNESS_POLICY = "24 hours"
+# Adjective form for messages ("older than the 24-hour freshness policy"); the policy itself is unchanged.
+SETTINGS_FRESHNESS_POLICY_ADJECTIVE = "24-hour"
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def slot_configuration_error(context: Any) -> HTTPException:
+    """V2.3.1: the HTTP 409 raised when the waiver context has no usable starting slots, with its specific cause.
+
+    Read-only explanation of the existing gate (still HTTP 409; the 24-hour settings freshness policy is unchanged):
+    MISSING when no league settings import exists, INVALID when the persisted roster positions do not describe a
+    usable starting-slot configuration (regardless of age), STALE when they do but the import is older than the
+    freshness policy. No credentials or provider payloads are included.
+    """
+    quality = getattr(context, "quality", None) or {}
+    settings = quality.get("settings")
+    roster = quality.get("roster")
+    settings_state = getattr(settings, "state", None)
+    settings_as_of = _iso(getattr(settings, "as_of", None))
+    if settings_state == "missing" or settings is None:
+        code, field = "SLOT_SETTINGS_MISSING", "league_settings"
+        message = ("No persisted Yahoo league settings import exists, so the starting-slot configuration is missing. "
+                   "Import league settings before lineup analysis.")
+    elif not getattr(context, "needs_slots", None):
+        code, field = "SLOT_SETTINGS_INVALID", "league_settings.roster_positions"
+        message = ("The persisted Yahoo roster positions do not describe a usable starting-slot configuration, "
+                   "so lineup analysis cannot assign slots.")
+    elif settings_state == "stale":
+        code, field = "SLOT_SETTINGS_STALE", "league_settings.imported_at"
+        message = (f"The saved Yahoo starting-slot settings are older than the {SETTINGS_FRESHNESS_POLICY_ADJECTIVE} freshness "
+                   f"policy (imported {settings_as_of or 'at an unknown time'}), so lineup analysis is not run on them. "
+                   "Refresh the Yahoo league settings import before relying on lineup advice.")
+    else:
+        code, field = "SLOT_SETTINGS_INVALID", "league_settings.roster_positions"
+        message = "The persisted Yahoo starting-slot configuration could not be validated for lineup analysis."
+    return HTTPException(409, {
+        "code": code,
+        "message": message,
+        "field": field,
+        "settings_state": settings_state,
+        "settings_imported_at": settings_as_of,
+        "roster_state": getattr(roster, "state", None),
+        "roster_as_of": _iso(getattr(roster, "as_of", None)),
+        "freshness_policy": SETTINGS_FRESHNESS_POLICY,
+    })
+
+
 async def _load_checked_context(session: AsyncSession, league_key: str, team_key: str) -> Any:
     context = await load_context(session, league_key, team_key, "this_week")
     if context.league.league_key != league_key:
         raise HTTPException(404, "Persisted Yahoo league was not found")
     if not context.slots:
-        raise HTTPException(409, "Persisted Yahoo starting-slot configuration is unavailable or invalid.")
+        raise slot_configuration_error(context)
     return context
 
 
@@ -1230,7 +1309,8 @@ async def get_lineup_plan(
         overall_status=overall,
         objective=(
             "Per date: maximize known supported playable starting slots; then known historical-FP/G "
-            "opportunity; then minimize uncertain assignments. Dates are independent and never summed."
+            "opportunity; then minimize uncertain assignments; then fewest changes from the saved Yahoo slots. "
+            "Dates are independent and never summed."
         ),
         days=days,
         summary=summary,

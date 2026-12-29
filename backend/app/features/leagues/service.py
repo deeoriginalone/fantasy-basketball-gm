@@ -23,9 +23,12 @@ async def import_manager_leagues(
     session: AsyncSession,
     settings: Settings,
     client: YahooFantasyClient | None = None,
+    access_token: str | None = None,
 ) -> LeagueImportResult:
-    access_token = await YahooAuthService(settings).access_token(session)
-    await session.commit()
+    # V2.3.3.5A: a caller-supplied token is used only by the preview-only synthetic refresh (never sent anywhere).
+    if access_token is None:
+        access_token = await YahooAuthService(settings).access_token(session)
+        await session.commit()
     yahoo_client = client or YahooFantasyClient()
     game_key = await discover_active_nba_game_key(yahoo_client, access_token)
     imports = await fetch_user_leagues(yahoo_client, access_token, game_key)

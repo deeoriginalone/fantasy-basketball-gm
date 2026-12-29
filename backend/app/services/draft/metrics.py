@@ -73,7 +73,24 @@ def _position_set(value: str | None) -> set[str]:
     return {part.strip().upper() for part in value.replace("/", ",").split(",") if part.strip()}
 
 
+YAHOO_POSITION_LABELS = frozenset((*CORE_POSITIONS, "G", "F"))
+
+
+def eligible_position_labels(positions: str | None) -> set[str]:
+    """Yahoo slot eligibility read literally from the saved labels (core positions plus the G/F flex labels).
+
+    A player's G label never grants PG or SG, and F never grants SF or PF; the flex slots expand on the slot side
+    (`utility._slot_accepts`). UTIL, IL and other non-position labels are dropped here.
+    """
+    return {position for position in _position_set(positions) if position in YAHOO_POSITION_LABELS}
+
+
 def _canonical_position(position: str) -> set[str]:
+    """Draft-metrics boundary: core positions for replacement/scarcity statistics, NOT Yahoo slot eligibility.
+
+    Slot eligibility must use `eligible_position_labels`; this mapping only spreads a draft-source G/F label across
+    the core position pools.
+    """
     normalized = position.upper()
     if normalized == "G":
         return {"PG", "SG"}

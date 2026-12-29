@@ -5,6 +5,7 @@ fills unknown values with zero: it can choose deterministically using measured c
 marks the result qualified whenever an unknown input could change that choice.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
@@ -33,6 +34,19 @@ class LineupPlayer:
     historical_fp_g: float | None = None
     historical_fp_g_state: str = "unavailable"
     historical_fp_g_as_of: datetime | None = None
+
+
+EXCLUDED_YAHOO_STATUSES = frozenset({"O", "OFS", "NA"})
+
+
+def status_excluded(player: LineupPlayer) -> bool:
+    """The optimizer's status exclusion: backend EXCLUDED classification or a Yahoo O/OFS/NA code."""
+    return player.status_state == "EXCLUDED" or (player.yahoo_status or "").strip().upper() in EXCLUDED_YAHOO_STATUSES
+
+
+def positions_accept_slot(slot: str, positions: tuple[str, ...]) -> bool:
+    """The optimizer's own slot test (shared capacity/utility rule) for saved Yahoo labels."""
+    return slot_accepts(slot, _PositionCandidate(",".join(positions)))
 
 
 @dataclass(frozen=True)
@@ -76,7 +90,8 @@ class OptimizationResult:
     unresolved_open_slot_count: int = 0
     objective: str = (
         "Maximize known supported playable starting slots; then maximize known historical-FP/G "
-        "opportunity; then minimize uncertain assignments; then deterministic player/slot order."
+        "opportunity; then minimize uncertain assignments; then fewest changes from the saved Yahoo slots; "
+        "then deterministic player/slot order."
     )
     uncertainty: list[str] = field(default_factory=list)
 
@@ -104,9 +119,37 @@ def _maximum_slot_matching(slot_count: int, candidates: list[tuple[bool, ...]]) 
     return sum(augment(index, set()) for index in range(len(candidates)))
 
 
-def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> OptimizationResult:
-    """Solve the roster-wide assignment exactly with deterministic lexicographic objectives."""
+def _exact_contributions(players: list[LineupPlayer]) -> list[int]:
+    """Each player's known value x games as an exact integer on one common power-of-two scale.
+
+    The per-player term is the same float product as before (value * playable games); only the summation is
+    exact, so equal-value alternatives compare equal regardless of addition order and a stability preference
+    can never be decided by float rounding noise.
+    """
+    ratios: list[tuple[int, int]] = []
+    for player in players:
+        value = _usable_value(player.historical_value)
+        ratios.append((0, 1) if value is None else (value * (player.playable_games or 0)).as_integer_ratio())
+    scale = max((denominator for _numerator, denominator in ratios), default=1)
+    return [numerator * (scale // denominator) for numerator, denominator in ratios]
+
+
+def optimize_lineup(
+    slots: list[str],
+    players: list[LineupPlayer],
+    saved_slots: Mapping[str, str | None] | None = None,
+) -> OptimizationResult:
+    """Solve the roster-wide assignment exactly with deterministic lexicographic objectives.
+
+    ``saved_slots`` (player id -> saved Yahoo roster slot) only breaks exact ties of the primary objective
+    (starts, then value, then fewest uncertain starters): among equally good legal assignments the one with the
+    fewest changes from the saved slots wins. It never makes an ineligible or excluded player start.
+    """
     normalized_slots = [str(slot).strip().upper() for slot in slots]
+    saved_by_id = {
+        str(player_id): str(slot or "").strip().upper() for player_id, slot in (saved_slots or {}).items()
+    }
+    starting_slot_names = set(normalized_slots)
     eligible: list[LineupPlayer] = []
     uncertainty: list[str] = []
     hard_incomplete = False
@@ -188,7 +231,7 @@ def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> Optimizati
             continue
         if player.injury_slot or (player.yahoo_status or "").strip().upper() in INJURY_SLOTS:
             continue
-        if player.status_state == "EXCLUDED" or (player.yahoo_status or "").strip().upper() in {"O", "OFS", "NA"}:
+        if status_excluded(player):
             continue
         if not player.positions:
             uncertainty.append(f"{player.player_name}: Yahoo position eligibility is missing.")
@@ -230,14 +273,28 @@ def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> Optimizati
         for slot in normalized_slots
     ]
 
+    exact_values = _exact_contributions(eligible)
+    # Stability cost of starting player i in slot s relative to leaving that player unassigned: +1 if the
+    # recommended slot differs from the saved slot, -1 if the saved slot is a starting slot (leaving such a player
+    # unassigned would itself be a change). Summed over the chosen assignment this equals the number of changed
+    # players minus a constant, so minimizing it minimizes changes from the saved Yahoo slots.
+    saved_for = [saved_by_id.get(player.player_id, "") for player in eligible]
+    stability_cost = [
+        [
+            int(saved_for[index] != slot) - int(saved_for[index] in starting_slot_names)
+            for index in range(len(eligible))
+        ]
+        for slot in normalized_slots
+    ]
+
     @lru_cache(maxsize=None)
     def solve(
         slot_index: int,
         used_mask: int,
-    ) -> tuple[tuple[int, float, int], tuple[tuple[bool, str], ...], tuple[int | None, ...]]:
+    ) -> tuple[tuple[int, int, int, int], tuple[tuple[bool, str], ...], tuple[int | None, ...]]:
         if slot_index == len(normalized_slots):
-            return (0, 0.0, 0), (), ()
-        best_score: tuple[int, float, int] | None = None
+            return (0, 0, 0, 0), (), ()
+        best_score: tuple[int, int, int, int] | None = None
         best_tie: tuple[tuple[bool, str], ...] | None = None
         best_vector: tuple[int | None, ...] = ()
         choices: list[int | None] = [None]
@@ -258,13 +315,12 @@ def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> Optimizati
                     player.status_state in {"UNCERTAIN", "UNKNOWN", "NO_CURRENT_YAHOO_DESIGNATION"}
                     or value is None
                 )
-                known_value_sum = suffix_score[1]
-                if value is not None:
-                    known_value_sum += value * (player.playable_games or 0)
+                # Primary objective unchanged (starts, known value, fewest uncertain); value summed exactly.
                 candidate_score = (
                     suffix_score[0] + 1,
-                    known_value_sum,
+                    suffix_score[1] + exact_values[index],
                     suffix_score[2] - uncertain,
+                    suffix_score[3] - stability_cost[slot_index][index],
                 )
                 candidate_tie = ((False, player.player_id), *suffix_tie)
             candidate_vector = (index, *suffix_vector)
@@ -274,7 +330,7 @@ def optimize_lineup(slots: list[str], players: list[LineupPlayer]) -> Optimizati
                 or (candidate_score == best_score and candidate_tie < best_tie)
             ):
                 best_score, best_tie, best_vector = candidate_score, candidate_tie, candidate_vector
-        return best_score or (0, 0.0, 0), best_tie or (), best_vector
+        return best_score or (0, 0, 0, 0), best_tie or (), best_vector
 
     _best_score, _best_tie, best_vector = solve(0, 0)
     selected_ids = {eligible[index].player_id for index in best_vector if index is not None}

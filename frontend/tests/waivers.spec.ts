@@ -518,6 +518,12 @@ let refreshNow: unknown = refreshStatus([]);
 let refreshPlans: RefreshPlan[] = [];
 let refreshPolls: unknown[] = [];
 let refreshDone: (() => void) | undefined;
+// V2.3.3.5A: a server-side owner rejection of the refresh POST (no plan consumed, nothing starts).
+let refreshPostError: { status: number; json: unknown } | null = null;
+// Fix Round 1c: GET /api/v1/matchup/refresh controls.synthetic_providers for the Waiver Center badge (undefined = field absent).
+let matchupSynthetic: boolean | undefined;
+// Personal-Use Access: extra GET /api/v1/matchup/refresh controls (e.g. access_mode / owner_authorized / blocked_code).
+let matchupControls: Record<string, unknown> = {};
 const NGINX_504 = "<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body>\r\n<center><h1>504 Gateway Time-out</h1></center>\r\n"
   + "<hr><center>nginx/1.27.4</center>\r\n</body>\r\n</html>\r\n<!-- a padding to disable MSIE and Chrome friendly error page -->\r\n";
 async function failRead(route: Route, kind: ReadFailure, requestId: string) {
@@ -541,6 +547,9 @@ test.beforeEach(async ({ page }) => {
   refreshPlans = [];
   refreshPolls = [];
   refreshDone = undefined;
+  refreshPostError = null;
+  matchupSynthetic = undefined;
+  matchupControls = {};
   writes.length = 0;
   expectedWrites = [];
   page.on("request", (request) => {
@@ -550,8 +559,18 @@ test.beforeEach(async ({ page }) => {
     const url = new URL(route.request().url());
     expect(url.searchParams.has("team_key")).toBe(false);
     expect(url.searchParams.has("league_key")).toBe(false);
+    if (url.pathname === "/api/v1/matchup/refresh") {
+      expect(route.request().method()).toBe("GET");
+      await route.fulfill({ json: { job: null, sources: [], controls: { enabled: true, available: true, blocked_code: null, backup: { state: "READY", code: null },
+        owner_configured: true, owner_authorized: true, ...(matchupSynthetic === undefined ? {} : { synthetic_providers: matchupSynthetic }), ...matchupControls } } });
+      return;
+    }
     if (url.pathname === "/api/v1/waivers/refresh") {
       if (route.request().method() === "POST") {
+        if (refreshPostError) {
+          await route.fulfill(refreshPostError);
+          return;
+        }
         const plan = refreshPlans.shift();
         expect(plan, "an unplanned refresh POST").toBeTruthy();
         [refreshNow, refreshPolls, refreshDone] = [plan!.post, [...plan!.polls], plan!.done];
@@ -1864,4 +1883,146 @@ test("an exact pair beside an unmeasured roster member shows its measured net wi
   await expect(own).not.toContainText("No measured improvement");
   await expectNoBlockingOverflow(page);
   await expectAccessible(page);
+});
+
+// ---- V2.3.3.5A: owner authorization on the Waiver Center refresh (synthetic; no unlock form here, no redesign) ----
+for (const [status, code, expected] of [
+  [401, "OWNER_AUTH_REQUIRED", "Owner authorization is required to refresh. Unlock owner controls on the Daily Matchup page (/matchup), then try again."],
+  [403, "OWNER_ORIGIN_REJECTED", "did not come from the configured owner address"],
+] as const) {
+  test(`V2.3.3.5A an owner rejection (${status} ${code}) on REFRESH WAIVER DATA points to unlocking on /matchup and starts nothing`, async ({ page }) => {
+    scenario = "stale";
+    refreshNow = refreshStatus(STALE_STAGES);
+    refreshPostError = { status, json: { detail: { code } } };
+    expectedWrites = ["POST /api/v1/waivers/refresh"];
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    page.on("console", (message) => { if (message.type() === "error" && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
+    await page.goto("/waivers");
+    const panel = page.locator("section.waiver-refresh");
+    await panel.getByRole("button", { name: "REFRESH WAIVER DATA" }).click();
+    const alert = panel.locator(".waiver-refresh-error");
+    await expect(alert).toContainText(expected);
+    await expect(alert).toContainText("/matchup");
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(panel.getByRole("heading", { name: "REFRESHING WAIVER DATA" })).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: "REFRESH WAIVER DATA" })).toBeEnabled();
+    await expect(page.locator("form[aria-label='Unlock owner controls']")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+// ---- V2.3.3.5A Fix Round 1 F6: the backup gate (412) on the Waiver Center refresh uses the same messages as /matchup ----
+for (const [code, expected] of [
+  ["BACKUP_CHECKSUM_MISMATCH", "Refresh unavailable: the backup file does not match its recorded checksum."],
+  ["BACKUP_DUMP_MISSING", "Refresh unavailable: the verified backup file is missing. Run the backup readiness script again."],
+  ["BACKUP_NOT_READY", "Refresh unavailable: a verified database backup is required."],
+] as const) {
+  test(`V2.3.3.5A FR1-F6 a backup-gate 412 ${code} on REFRESH WAIVER DATA shows the /matchup backup message and starts nothing`, async ({ page }) => {
+    scenario = "stale";
+    refreshNow = refreshStatus(STALE_STAGES);
+    // Top-level {"code"} shape (contract B1); the client also accepts {"detail": {"code"}}.
+    refreshPostError = { status: 412, json: { code } };
+    expectedWrites = ["POST /api/v1/waivers/refresh"];
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    page.on("console", (message) => { if (message.type() === "error" && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
+    await page.goto("/waivers");
+    const panel = page.locator("section.waiver-refresh");
+    await panel.getByRole("button", { name: "REFRESH WAIVER DATA" }).click();
+    const alert = panel.locator(".waiver-refresh-error");
+    await expect(alert).toContainText(expected);
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(alert).not.toContainText(/\/(home|var|tmp|backups?)\//i);
+    await expect(panel.getByRole("heading", { name: "REFRESHING WAIVER DATA" })).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+// ---- V2.3.3.5A Fix Round 1c (DQ N1): synthetic-provider badge on the Waiver Center (shared text; absent unless true) ----
+test("V2.3.3.5A FR1C the Waiver Center shows the SYNTHETIC PROVIDER DATA badge only when synthetic_providers is true", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  const panel = page.locator("section.waiver-refresh");
+  await page.goto("/waivers");
+  await expect(panel.getByRole("button", { name: "REFRESH WAIVER DATA" })).toBeVisible();
+  await expect(page.getByTestId("waiver-synthetic-badge")).toHaveCount(0);
+  matchupSynthetic = false;
+  await page.reload();
+  await expect(panel.getByRole("button", { name: "REFRESH WAIVER DATA" })).toBeVisible();
+  await expect(page.getByTestId("waiver-synthetic-badge")).toHaveCount(0);
+  matchupSynthetic = true;
+  await page.reload();
+  const badge = page.getByTestId("waiver-synthetic-badge");
+  await expect(badge).toHaveText("SYNTHETIC PROVIDER DATA — preview only; not real Yahoo/NBA data");
+  await expect(badge).toBeVisible();
+  await expectNoBlockingOverflow(page);
+  expect(errors).toEqual([]);
+});
+
+// ---- V2.3.3.5A Personal-Use Access (PERSONAL_PRIVATE): no unlock/secret/owner wording; denied devices see one line ----
+const PRIVATE_DENIED = "Refresh is available only from your private devices (this device is not on the allowed list). No data changed.";
+const ACCESS_WORDING = /unlock|owner secret|owner controls|password|sign in|log in/i;
+test("V2.3.3.5A PA private mode: no unlock/secret wording, REFRESH WAIVER DATA runs; a POST 403 PRIVATE_ACCESS_DENIED shows the denied line", async ({ page }) => {
+  matchupControls = { access_mode: "PERSONAL_PRIVATE", owner_configured: true, owner_authorized: true };
+  scenario = "stale";
+  refreshNow = refreshStatus(STALE_STAGES);
+  refreshPlans = [{ post: refreshStatus(STALE_STAGES, refreshJob(["RUNNING"])), polls: [refreshStatus([], finishedJob("SUCCEEDED"))],
+    done: () => { scenario = "add_only"; } }];
+  expectedWrites = ["POST /api/v1/waivers/refresh", "POST /api/v1/waivers/refresh"];
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("console", (message) => { if (message.type() === "error" && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
+  await page.goto("/waivers");
+  const panel = page.locator("section.waiver-refresh");
+  const button = panel.getByRole("button", { name: "REFRESH WAIVER DATA" });
+  await expect(button).toBeEnabled();
+  await expect(page.getByTestId("waiver-access-blocked")).toHaveCount(0);
+  await expect(page.locator("input[type=password]")).toHaveCount(0);
+  await expect(page.locator("form[aria-label='Unlock owner controls']")).toHaveCount(0);
+  await expect(panel).not.toContainText(ACCESS_WORDING);
+  await button.click();
+  await expect(panel.getByRole("heading", { name: "REFRESHING WAIVER DATA" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "REFRESHING WAIVER DATA" })).toHaveCount(0, { timeout: 10_000 });
+  await expect(panel.getByRole("button", { name: "REFRESH WAIVER DATA" })).toBeEnabled();
+  // The device later fails the private check on the server: one concise denied line, no /matchup unlock pointer.
+  refreshPostError = { status: 403, json: { detail: { code: "PRIVATE_ACCESS_DENIED" } } };
+  await panel.getByRole("button", { name: "REFRESH WAIVER DATA" }).click();
+  const alert = panel.locator(".waiver-refresh-error");
+  await expect(alert).toHaveText(PRIVATE_DENIED);
+  await expect(alert).toHaveAttribute("role", "alert");
+  await expect(panel).not.toContainText(ACCESS_WORDING);
+  await expectNoBlockingOverflow(page);
+  expect(errors).toEqual([]);
+});
+
+test("V2.3.3.5A PA private mode, denied device: the denied line from GET controls, REFRESH WAIVER DATA disabled, nothing sent, accessible", async ({ page }) => {
+  matchupControls = { access_mode: "PERSONAL_PRIVATE", owner_configured: true, owner_authorized: false, available: false, blocked_code: "PRIVATE_ACCESS_DENIED" };
+  scenario = "stale";
+  refreshNow = refreshStatus(STALE_STAGES);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  await page.goto("/waivers");
+  const panel = page.locator("section.waiver-refresh");
+  const line = page.getByTestId("waiver-access-blocked");
+  await expect(line).toHaveText(PRIVATE_DENIED);
+  const button = panel.getByRole("button", { name: "REFRESH WAIVER DATA" });
+  await expect(button).toBeDisabled();
+  await expect(button).toHaveAttribute("aria-describedby", "waiver-access-blocked");
+  await button.click({ force: true });
+  await expect(page.locator("input[type=password]")).toHaveCount(0);
+  await expect(panel).not.toContainText(ACCESS_WORDING);
+  await expectNoBlockingOverflow(page);
+  await expectAccessible(page);
+  expect(errors).toEqual([]);
+});
+
+test("V2.3.3.5A PA a missing access_mode keeps the OWNER_SESSION Waiver Center unchanged (no access line, refresh enabled)", async ({ page }) => {
+  matchupControls = { owner_authorized: false, blocked_code: "OWNER_AUTH_REQUIRED" };
+  await page.goto("/waivers");
+  const panel = page.locator("section.waiver-refresh");
+  await expect(panel.getByRole("button", { name: "REFRESH WAIVER DATA" })).toBeEnabled();
+  await expect(page.getByTestId("waiver-access-blocked")).toHaveCount(0);
 });

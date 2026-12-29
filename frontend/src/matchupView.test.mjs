@@ -472,7 +472,8 @@ test("V2 usable starts and points: verified only from the scenario; estimate onl
   assert.equal(points.available, true);
   assert.equal(points.label, "HISTORICAL-RATE SCENARIO ESTIMATE");
   assert.equal(points.text, "+12.5 Yahoo FP over the window — historical-rate (backend blended FP/G × usable starts); not a projection");
-  const negative = view2.pointsView({ historical_rate_estimate: { ...scenario.historical_rate_estimate, delta: -3.3 } });
+  // V2.3.3.4 FIX1 F1: a numeric estimate needs COMPLETE totals, so the fixture carries the scenario's COMPLETE totals.
+  const negative = view2.pointsView({ totals: scenario.totals, historical_rate_estimate: { ...scenario.historical_rate_estimate, delta: -3.3 } });
   assert.match(negative.text, /^−3\.3 Yahoo FP|^-3\.3 Yahoo FP/);
   for (const value of [null, { error: "x" }, { historical_rate_estimate: { state: "NOT_ESTIMABLE", reasons: ["Synthetic gap."], delta: null } }]) {
     const p = view2.pointsView(value);
@@ -607,7 +608,11 @@ test("V2 roster sort, filter and search", () => {
 });
 
 test("V2 sources: no hard-coded real player names, no banned wording, no client scoring", () => {
-  for (const source of [page, view]) {
+  // V2.3 Fix Round 2 (guardian MINOR-3): the V2.3 presentation helper module is scanned too.
+  const dashboard = readFileSync(new URL("./matchupDashboard.js", import.meta.url), "utf8");
+  // V2.3.1: the reliability helper module is scanned too.
+  const reliability = readFileSync(new URL("./matchupReliability.js", import.meta.url), "utf8");
+  for (const source of [page, view, dashboard, reliability]) {
     assert.doesNotMatch(source, /risk-free|safe drop|no downside|probabilit|no long-term cost/i);
     assert.doesNotMatch(source, /Maluach|Isaiah Joe|Porter|Grimes|Huerter|Kris Dunn|Derrick Jones/);
     assert.doesNotMatch(source, /window_points_gap|add_window_points/, "scheduled-games × FP/G is never shown as a points gain");
@@ -615,12 +620,15 @@ test("V2 sources: no hard-coded real player names, no banned wording, no client 
   assert.match(page, /WEEKLY POINTS MAXIMIZER/);
   assert.match(page, /Daily Matchup Command Center/);
   assert.match(page, /OPEN FULL WAIVER COMMAND CENTER/);
-  assert.match(page, /ADVANCED DETAILS/);
-  // V2.1 layout: sections 1-4 (BEST MOVES THIS WEEK became the unified BEST ADD/DROP OPPORTUNITIES table).
-  assert.match(page, /1 · BEST ADD\/DROP OPPORTUNITIES/);
-  assert.match(page, /2 · MY ROSTER AND DAILY LINEUP/);
-  assert.match(page, /3 · COMPARE A PLAYER/);
-  assert.match(page, /4 · WEEKLY POINTS OPPORTUNITIES/);
+  // V2.3 layout (owner-approved Hybrid Dashboard): ADVANCED DETAILS became ADVANCED ANALYSIS; the numbered V2.1 sections
+  // became MY FANTASY DASHBOARD / BEST MOVES / MY ROSTER / INJURED LIST STRATEGY, and COMPARE A PLAYER + WEEKLY POINTS
+  // OPPORTUNITIES moved (unnumbered) into ADVANCED ANALYSIS. The full opportunity table is under VIEW ALL OPPORTUNITIES.
+  assert.match(page, /ADVANCED ANALYSIS/);
+  assert.match(page, /"BEST MOVES"/);
+  assert.match(page, /"MY ROSTER"/);
+  assert.match(page, /"COMPARE A PLAYER"/);
+  assert.match(page, /"WEEKLY POINTS OPPORTUNITIES"/);
+  assert.match(page, /VIEW ALL OPPORTUNITIES/);
   assert.match(page, /My roster and lineup — /);
 });
 
@@ -901,7 +909,8 @@ test("V2.1 RED 8: an unsupported FP difference is never rendered as a number", (
   assert.equal(notEstimable.available, false);
   assert.doesNotMatch(notEstimable.text, /\d/);
   assert.match(notEstimable.text, /NOT ESTIMABLE/);
-  const available = view2.fpDifferenceText({ historical_rate_estimate: { state: "AVAILABLE", delta: 4.25, reasons: [] } });
+  // V2.3.3.4 FIX1 F1: a numeric FP needs COMPLETE totals (the fixture previously had none).
+  const available = view2.fpDifferenceText({ totals: { state: "COMPLETE" }, historical_rate_estimate: { state: "AVAILABLE", delta: 4.25, reasons: [] } });
   assert.equal(available.available, true);
   assert.match(available.text, /\+4\.3/);
   assert.match(available.label, /HISTORICAL-RATE SCENARIO ESTIMATE/);

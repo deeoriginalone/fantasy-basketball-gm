@@ -7,6 +7,7 @@ A later boundary failing never rolls back an earlier committed one, and every st
 re-reading persisted rows, never by a provider HTTP status. Ordinary waiver GETs never trigger it.
 """
 import asyncio
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,6 +37,7 @@ from app.features.players.service import (
     resolve_import_leagues,
     validate_yahoo_snapshot,
 )
+from app.features.waivers import context_cache
 from app.features.waivers.capacity import INJURY_SLOTS
 from app.features.waivers.contracts import (
     EvidenceStatus,
@@ -72,6 +74,26 @@ BOUNDARY = {name: boundary for name, _, _, boundary in STAGES}
 YAHOO_PLAYER_STAGES: tuple[RefreshStageName, ...] = (
     "PLAYER_POOL", "LEAGUE_ROSTERS", "ROSTER_SLOTS", "YAHOO_AVAILABILITY_STATUS")
 NBA_STAGES: tuple[RefreshStageName, ...] = ("NBA_TEAMS_PLAYERS", "NBA_SCHEDULE", "NBA_GAME_LOGS", "NBA_SEASON_STATS")
+YAHOO_STAGES: tuple[RefreshStageName, ...] = ("LEAGUE_SETTINGS", *YAHOO_PLAYER_STAGES)
+# V2.3.3.5 scoped refreshes (Daily Matchup). ALL and FAILED_STAGES keep the Waiver Center behaviour unchanged.
+SCOPE_BOUNDARIES: dict[str, frozenset[str]] = {
+    "ALL": frozenset({"YAHOO_LEAGUE", "YAHOO_PLAYERS", "NBA"}),
+    "YAHOO_THEN_NBA": frozenset({"YAHOO_LEAGUE", "YAHOO_PLAYERS", "NBA"}),
+    "YAHOO_ONLY": frozenset({"YAHOO_LEAGUE", "YAHOO_PLAYERS"}),
+    "NBA_ONLY": frozenset({"NBA"}),
+}
+SCOPE_SOURCES: dict[str, frozenset[str]] = {
+    "YAHOO_ONLY": frozenset({"YAHOO"}), "NBA_ONLY": frozenset({"NBA"}), "YAHOO_THEN_NBA": frozenset({"YAHOO", "NBA"}),
+}
+OUT_OF_SCOPE = {"YAHOO_ONLY": "Not in this refresh's scope (Yahoo only).", "NBA_ONLY": "Not in this refresh's scope (NBA only)."}
+YAHOO_FAILED_STOP = "Skipped because the Yahoo refresh failed; the combined refresh stopped."
+# Fully successful jobs of these scopes are a "complete refresh" (last_complete_refresh_at). FAILED_STAGES keeps its
+# pre-V2.3.3.5 behaviour: a successful retry completes the previously partial ALL refresh.
+COMPLETE_SCOPES = frozenset({"ALL", "FAILED_STAGES", "YAHOO_THEN_NBA"})
+REQUEST_ID_SCOPE_MISMATCH = {
+    "code": "REQUEST_ID_SCOPE_MISMATCH",
+    "message": "This request id was already used for a different refresh scope. Start a new request.",
+}
 
 
 class PracticeLeagueRequestBlocked(RuntimeError):
@@ -126,7 +148,66 @@ def safe_failure(error: BaseException, default_code: str) -> tuple[str, str]:
     return code, _sentence(message)
 
 
+# V2.3.3.5A structured provider failures. The job is never restarted automatically (the provider client may still
+# retry transient transport errors inside one request); the failed stage saved nothing and its previous snapshot is kept.
+_PROVIDER_STATUS_CODES: tuple[tuple[frozenset[int], str, str], ...] = (
+    (frozenset({403}), "PROVIDER_AUTH_FAILED", "{p} refused access (HTTP 403). Check the account's access, then refresh again."),
+    (frozenset({429}), "PROVIDER_RATE_LIMITED", "{p} is rate limiting requests (HTTP 429). Wait a few minutes, then refresh again."),
+    (frozenset({500}), "PROVIDER_ERROR", "{p} had an internal error (HTTP 500)."),
+    (frozenset({502, 503}), "PROVIDER_UNAVAILABLE", "{p} is temporarily unavailable."),
+    (frozenset({504}), "PROVIDER_TIMEOUT", "{p} timed out."),
+)
+_MALFORMED_MARKERS = ("invalid json", "unexpected response", "did not return", "omitted", "did not match",
+    "no parseable", "malformed", "stopped advancing", "invalid player collection count", "without a usable id")
+_KEPT = " Nothing was saved by this stage; its previous snapshot was kept. The refresh was not restarted automatically."
+
+
+def _provider_label(default_code: str) -> str:
+    return "The NBA statistics source" if default_code.startswith("NBA") else "Yahoo"
+
+
+def _is_timeout(error: BaseException) -> bool:
+    import httpx
+    import requests
+    return isinstance(error, (TimeoutError, httpx.TimeoutException, requests.exceptions.Timeout))
+
+
+def _provider_cause(error: BaseException) -> tuple[str, str] | None:
+    """Walk the cause/context chain below the wrapper for a provider HTTP status, a timeout or a JSON decode error."""
+    seen: set[int] = {id(error)}
+    current = error.__cause__ or error.__context__
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if _is_timeout(current):
+            return "PROVIDER_TIMEOUT", "{p} timed out."
+        if isinstance(current, json.JSONDecodeError):
+            return "PROVIDER_MALFORMED", "{p} returned a malformed response."
+        status = getattr(current, "status_code", None)
+        if not isinstance(status, int):
+            response = getattr(current, "response", None)
+            status = getattr(response, "status_code", None)
+        if isinstance(status, int) and not isinstance(status, bool):
+            for statuses, code, message in _PROVIDER_STATUS_CODES:
+                if status in statuses:
+                    return code, message
+        current = current.__cause__ or current.__context__
+    return None
+
+
 def _classify_failure(error: BaseException, default_code: str) -> tuple[str, str]:
+    code, message = _classify_base(error, default_code)
+    if code == default_code and code in {"YAHOO_REQUEST_FAILED", "NBA_SOURCE_FAILED"}:
+        label = _provider_label(default_code)
+        found = _provider_cause(error)
+        if found is None and isinstance(error, HTTPException) and isinstance(error.detail, str) and any(
+                marker in error.detail.lower() for marker in _MALFORMED_MARKERS):
+            found = "PROVIDER_MALFORMED", "{p} returned a malformed response."
+        if found is not None:
+            return found[0], found[1].format(p=label) + _KEPT
+    return code, message
+
+
+def _classify_base(error: BaseException, default_code: str) -> tuple[str, str]:
     if isinstance(error, StageFailure):
         return error.code, str(error)
     if isinstance(error, PracticeLeagueRequestBlocked):
@@ -293,7 +374,7 @@ def evidence_status(evidence: _Evidence, now: datetime) -> list[EvidenceStatus]:
             "Current for 7 days."),
         item("NBA_SCHEDULE", _fresh(evidence.schedule_at, now, NBA_FRESH) and evidence.schedule_rows > 0,
             evidence.schedule_rows == 0, evidence.schedule_at, f"{evidence.schedule_rows} player schedule rows ({evidence.season})",
-            "Current for 7 days; coverage stays PARTIAL without a completeness manifest."),
+            "Current for 7 days; waiver schedule coverage stays PARTIAL (the lineup plan's team-schedule completeness check is not applied by the waiver model)."),
         item("NBA_GAME_LOGS", logs_current, evidence.logs_count == 0, evidence.logs_at,
             f"Latest game {evidence.latest_game.isoformat()}" if evidence.latest_game else "No game logs",
             "Imported within 7 days with a game in the last 7 days."),
@@ -313,6 +394,9 @@ class RefreshCoordinator:
         self.yahoo_client_factory: Callable[[], Any] = YahooFantasyClient
         self.nba_source_factory: Callable[[], Any] = NbaApiClient
         self.settings_provider: Callable[[], Settings] = get_settings
+        # V2.3.3.5A: None = the stored Yahoo OAuth token (YahooAuthService). Only the preview-only synthetic providers
+        # install a constant here, so a synthetic job never reads, refreshes or decrypts a real token.
+        self.access_token_provider: Callable[[], str] | None = None
         self.clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
         self.nba_today: Callable[[], date] = lambda: datetime.now(timezone.utc).date()
         self._job: RefreshJob | None = None
@@ -321,6 +405,8 @@ class RefreshCoordinator:
         self._start_lock = asyncio.Lock()
         # Whether each source boundary's latest run succeeded; a retry reruns only the failed ones.
         self._boundary_ok: dict[str, bool] = {}
+        # V2.3.3.5: last time every in-scope stage of a source (YAHOO / NBA) succeeded, in memory only.
+        self._source_success: dict[str, datetime] = {}
 
     def reset(self) -> None:
         """Forget jobs and restore production providers (used by tests)."""
@@ -333,10 +419,30 @@ class RefreshCoordinator:
         if self._task is not None:
             await asyncio.shield(self._task)
 
-    async def start(self, retry_failed: bool = False) -> tuple[RefreshJob, bool]:
+    def source_success(self) -> dict[str, datetime]:
+        return dict(self._source_success)
+
+    async def start(self, retry_failed: bool = False, scope: str = "ALL",
+            client_request_id: str | None = None) -> tuple[RefreshJob, bool]:
+        job, already_running, _ = await self.start_detailed(retry_failed, scope, client_request_id)
+        return job, already_running
+
+    async def start_detailed(self, retry_failed: bool = False, scope: str = "ALL",
+            client_request_id: str | None = None) -> tuple[RefreshJob, bool, bool]:
+        """(job, already_running, duplicate_request). Never two jobs: an active job is returned for any scope, and a
+        repeat of the most recent job's client_request_id returns that job (active or completed) without a new run."""
+        if scope not in SCOPE_BOUNDARIES:
+            raise ValueError(f"Unsupported refresh scope {scope!r}")
         async with self._start_lock:
+            duplicate = bool(client_request_id and self._job is not None
+                and self._job.client_request_id == client_request_id)
+            if duplicate and not retry_failed and self._job.scope != scope:
+                # Fix Round 2 (L3): an idempotency key names one request; reusing it for another scope is a client bug.
+                raise HTTPException(409, REQUEST_ID_SCOPE_MISMATCH)
             if self._job is not None and self._job.active:
-                return self.snapshot(), True
+                return self.snapshot(), True, duplicate
+            if duplicate:
+                return self.snapshot(), False, True
             lock = ProviderImportLock(self.lock_bind)
             try:
                 await lock.acquire()
@@ -344,20 +450,24 @@ class RefreshCoordinator:
                 raise HTTPException(409, BUSY_DETAIL) from error
             team_key = self.settings_provider().waiver_manager_team_key
             previous = self._job
-            boundaries = {"YAHOO_LEAGUE", "YAHOO_PLAYERS", "NBA"}
-            if retry_failed and previous is not None:
-                boundaries = {name for name, ok in self._boundary_ok.items() if not ok} or boundaries
+            boundaries = set(SCOPE_BOUNDARIES[scope])
+            retry = retry_failed and previous is not None
+            if retry:
+                # Fix Round 2 (M1): rerun every boundary without a recorded success in this process (failed OR
+                # never run, e.g. after a scoped Daily Matchup job), so "Not rerun" is only claimed for a real record.
+                boundaries = ({name for name in SCOPE_BOUNDARIES["ALL"] if not self._boundary_ok.get(name, False)}
+                    or set(SCOPE_BOUNDARIES["ALL"]))
             job = RefreshJob(
                 job_id=uuid4().hex[:12], state="RUNNING", active=True,
-                scope="FAILED_STAGES" if retry_failed and previous is not None else "ALL",
-                retry_of=previous.job_id if retry_failed and previous is not None else None,
+                scope="FAILED_STAGES" if retry else scope,
+                retry_of=previous.job_id if retry else None, client_request_id=client_request_id,
                 league_key=league_key_for_team(team_key), team_key=team_key, requested_at=self.clock(),
                 stages=[RefreshStage(stage=name, label=label, source=source) for name, label, source, _ in STAGES],
                 message="Refresh queued.",
             )
             self._job = job
             self._task = asyncio.create_task(self._run(job, lock, boundaries))
-            return self.snapshot(), False
+            return self.snapshot(), False, False
 
     async def status(self, session: AsyncSession) -> RefreshStatus:
         now = self.clock()
@@ -416,7 +526,7 @@ class RefreshCoordinator:
                 practice = {row.league_key for row in (await session.scalars(select(League))).all()
                     if is_local_practice_league(row)}
             yahoo = GuardedYahooClient(self.yahoo_client_factory(), practice)
-            not_rerun = "Not rerun: this source succeeded in the previous refresh."
+            not_rerun = OUT_OF_SCOPE.get(job.scope, "Not rerun: this source succeeded in the previous refresh.")
             league_ok = True
             if "YAHOO_LEAGUE" in boundaries:
                 league_ok = await self._league_stage(job, settings, yahoo)
@@ -429,7 +539,10 @@ class RefreshCoordinator:
                     "Skipped because the Yahoo league/settings refresh failed; the previous rosters were kept.")
             else:
                 await self._player_stages(job, settings, yahoo)
-            if "NBA" in boundaries:
+            yahoo_failed = any(self._stage(job, name).state == "FAILED" for name in YAHOO_STAGES)
+            if "NBA" in boundaries and job.scope == "YAHOO_THEN_NBA" and yahoo_failed:
+                self._skip_rest(job, NBA_STAGES, YAHOO_FAILED_STOP)
+            elif "NBA" in boundaries:
                 await self._nba_stages(job)
             else:
                 self._skip_rest(job, NBA_STAGES, not_rerun)
@@ -445,8 +558,15 @@ class RefreshCoordinator:
             if yahoo is not None:
                 job.yahoo_requests = len(yahoo.paths)
                 job.practice_league_requests_blocked = yahoo.blocked_attempts
-            self._complete(job, boundaries)
-            await lock.release()
+            try:
+                self._complete(job, boundaries)
+            except Exception as error:  # noqa: BLE001 - Fix Round 1 (F8): never leave the job active or the lock held
+                logger.warning("waiver_refresh job=%s completion_error=%s", job.job_id, type(error).__name__)
+                job.completed_at, job.active, job.state = job.completed_at or self.clock(), False, "FAILED"
+                job.message = "The refresh stopped while recording its result; reload before relying on the data."
+                context_cache.CACHE.clear()
+            finally:
+                await lock.release()
 
     def _complete(self, job: RefreshJob, boundaries: set[str]) -> None:
         job.completed_at, job.active = self.clock(), False
@@ -457,9 +577,20 @@ class RefreshCoordinator:
             self._boundary_ok[boundary] = all(stage.state == "SUCCEEDED" for stage in job.stages
                 if BOUNDARY[stage.stage] == boundary)
         job.board_reload_recommended = bool(persisted)
+        for source, names in (("YAHOO", YAHOO_STAGES), ("NBA", NBA_STAGES)):
+            in_scope = [self._stage(job, name) for name in names if BOUNDARY[name] in boundaries]
+            if in_scope and all(stage.state == "SUCCEEDED" for stage in in_scope) and all(
+                    self._boundary_ok.get(BOUNDARY[name], False) for name in names):
+                self._source_success[source] = job.completed_at
+        # Any completed job may have written rows: drop the in-process waiver context cache (its data fingerprint
+        # would miss anyway; clearing is the explicit, fail-safe invalidation).
+        context_cache.CACHE.clear()
         if not failed:
             job.state, job.message = "SUCCEEDED", "Waiver data refreshed and verified."
-            self._last_success = job
+            # Fix Round 2 (M1): a retry completes the refresh only when every source has a recorded success.
+            if job.scope in COMPLETE_SCOPES and (job.scope != "FAILED_STAGES"
+                    or all(self._boundary_ok.get(name, False) for name in SCOPE_BOUNDARIES["ALL"])):
+                self._last_success = job
         elif persisted:
             names = ", ".join(stage.label for stage in failed)
             job.state = "PARTIAL_FAILURE"
@@ -467,7 +598,7 @@ class RefreshCoordinator:
                 "failed sources kept their previous snapshot and remain stale.")
         else:
             job.state = "FAILED"
-            job.message = f"Refresh failed at {failed[0].label}: {failed[0].message} No data was changed."
+            job.message = f"Refresh failed at {failed[0].label}: {failed[0].message}"
         logger.info("waiver_refresh job=%s complete state=%s", job.job_id, job.state)
 
     async def _league_stage(self, job: RefreshJob, settings: Settings, yahoo: GuardedYahooClient) -> bool:
@@ -475,7 +606,8 @@ class RefreshCoordinator:
         started = self._stage(job, "LEAGUE_SETTINGS").started_at
         try:
             async with self.session_factory() as session:
-                result = await import_manager_leagues(session, settings, yahoo)
+                result = await import_manager_leagues(session, settings, yahoo,
+                    access_token=self.access_token_provider() if self.access_token_provider else None)
         except Exception as error:  # noqa: BLE001
             code, message = safe_failure(error, "YAHOO_REQUEST_FAILED")
             self._finish(job, "LEAGUE_SETTINGS", "FAILED", message, code)
@@ -520,13 +652,18 @@ class RefreshCoordinator:
         self._begin(job, "PLAYER_POOL")
         try:
             async with self.session_factory() as session:
-                token = await YahooAuthService(settings).access_token(session)
-                await session.commit()
+                if self.access_token_provider is not None:
+                    token = self.access_token_provider()
+                else:
+                    token = await YahooAuthService(settings).access_token(session)
+                    await session.commit()
                 leagues = await resolve_import_leagues(session, job.league_key)
                 fetched = await fetch_yahoo_players(yahoo, token, leagues, on_fetch)
         except Exception as error:  # noqa: BLE001
             code, message = safe_failure(error, "YAHOO_REQUEST_FAILED")
-            self._finish(job, stage, "FAILED", f"{message} The previous roster snapshot was kept.", code)
+            # Fix Round 1 (B2): a structured provider message already says what was kept; never say it twice.
+            self._finish(job, stage, "FAILED", message if "kept" in message.lower()
+                else f"{message} The previous roster snapshot was kept.", code)
             if stage == "LEAGUE_ROSTERS":
                 self._finish(job, "PLAYER_POOL", "SKIPPED", "Fetched but not saved because the roster fetch failed; the previous player pool was kept.")
             self._skip_rest(job, YAHOO_PLAYER_STAGES, "Not saved because an earlier Yahoo stage failed; the previous snapshot was kept.")
@@ -688,6 +825,11 @@ class RefreshCoordinator:
         async with self.session_factory() as session:
             evidence = await read_evidence(session, job.league_key, job.team_key, now)
         items = evidence_status(evidence, now)
+        sources = SCOPE_SOURCES.get(job.scope)
+        if sources is not None:
+            # Scoped jobs verify only their own sources; ALL / FAILED_STAGES verify everything as before.
+            source_of = {name: source for name, _, source, _ in STAGES}
+            items = [item for item in items if source_of[item.stage] in sources]
         checks = [RefreshCheck(name=item.label, passed=item.state == "current",
             detail=f"{item.label}: {item.state} · {item.summary}") for item in items]
         paths = yahoo.paths if yahoo is not None else []

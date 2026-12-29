@@ -18,6 +18,15 @@ class YahooTransientError(Exception):
         super().__init__(f"Transient Yahoo API response: {status_code}")
 
 
+class YahooRejectedError(Exception):
+    """V2.3.3.5A: the cause recorded under the unchanged 502 "rejected the league request" HTTPException, so callers
+    can tell a provider 403 from other 4xx responses without the body ever leaving this module."""
+
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+        super().__init__(f"Yahoo Fantasy API responded {status_code}")
+
+
 def _parse_retry_after(value: str | None) -> float | None:
     if not value:
         return None
@@ -107,7 +116,7 @@ class YahooFantasyClient:
                             raise HTTPException(
                                 status_code=502,
                                 detail="Yahoo Fantasy API rejected the league request",
-                            )
+                            ) from YahooRejectedError(response.status_code)
                         try:
                             payload = response.json()
                         except ValueError as error:

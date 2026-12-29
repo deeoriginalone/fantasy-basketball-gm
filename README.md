@@ -193,6 +193,8 @@ correction semantics before any persistence implementation.
 3. Open `https://192.168.0.85:18002` for the Draft Room or append `/docs` for the API. Trust the local Caddy root certificate on the client before completing OAuth. Never commit `.env` or `caddy-root.crt`.
 
 The API has no general user authentication and must stay on a trusted network.
+Since V2.3.3.5A, provider-calling writes are additionally gated by
+`FBGM_ACCESS_MODE`; see [Access modes](#access-modes).
 
 To export and validate the public root certificate currently used by Caddy, run `scripts/export-caddy-root.sh`. It checks the root CA flag, validates the served TLS chain and configured host name/IP, prints certificate details, and writes only the public root to the ignored `caddy-root.crt`. It does not install trust or export private keys. See the [draft-day checklist](docs/draft-day-checklist.md) for safe client-trust guidance; never bypass TLS validation.
 
@@ -1890,6 +1892,426 @@ V2.2.1 (per-type transaction eligibility and performance), recorded
 | Committed to Git | Committed to `main` in the 2026-12-27 closeout, on top of `e886b63`; see the [dated session](docs/sessions/2026-12-27.md) |
 | Deployed to production | **No.** The production `api` and `frontend` containers run older images started 2026-12-27T09:43Z. Those images predate V2.2 and V2.2.1, and their content was not verified against any commit. Deployment requires separate owner authorization |
 
+### V2.3 Hybrid Dashboard Redesign (implemented locally, not committed)
+
+**Status: IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED** (worktree on
+HEAD `b3c8aa8`, recorded 2026-12-27). The next step is the owner's visual
+review before commit. This is a presentation-only frontend change. There is
+no backend, scoring or eligibility change.
+
+*Dated update (2026-12-29): now committed and pushed in the repository
+closeout commit on `main`; still **not deployed**.*
+
+- The page order is: **DASHBOARD** summary cards, **BEST MOVES** (3 move
+  cards, then 5, then **VIEW ALL OPPORTUNITIES** with the full comparison
+  table), one **MY ROSTER** table with expandable player details, and
+  **INJURED LIST STRATEGY** (keep / activate / compare, no drop
+  preselected). A collapsed **ADVANCED ANALYSIS** section keeps every
+  earlier capability.
+- The default window is **Next 7 Days**; `?window=<id>` selects another.
+- Unknown values show "Not verified", "Unavailable" or "Not reported" and
+  are never shown as zero. Yahoo-check moves are never actionable.
+  PROTECTED players never appear as drops.
+- Files: `frontend/src/DailyMatchupCommandCenter.tsx`,
+  `frontend/src/matchupDashboard.js` / `.d.ts` (display helpers),
+  `frontend/src/styles.css` (scoped under `.v23-page`) and tests
+  `frontend/src/v23.test.mjs`, `frontend/src/matchupView.test.mjs`,
+  `frontend/tests/matchup.spec.ts`.
+- Validation (after Fix Round 2): unit 211/211, `tsc` 0, build OK, matchup
+  Playwright 86, waivers Playwright 62, backend 988 (unchanged). Independent
+  QA: PASS WITH CONDITIONS. Data-quality review: PASS. Repository Guardian
+  review: PASS WITH CONDITIONS (owner visual review; commit by explicit
+  paths only).
+- Limitations: games played is not provided by the API, so it needs a
+  backend milestone. Live data has been stale since about
+  2026-12-28T03:35Z (the preview and production imports are both from about
+  2026-12-27T03:35Z), and the page then fails closed to Blocked; live
+  interactive checks need an authorized Yahoo refresh. Open owner
+  decisions are listed in
+  [current state](docs/status/current-state.md#weekly-points-maximizer-v23--hybrid-dashboard-redesign-2026-12-27).
+
+### V2.3.1 Roster Visibility and Lineup Reliability (implemented locally, not committed)
+
+**Status: V2.3.1 IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED**
+(recorded 2026-12-28 on top of the uncommitted V2.3 tree, HEAD `b3c8aa8`).
+
+*Dated update (2026-12-29): now committed and pushed in the repository
+closeout commit on `main`; still **not deployed**.*
+
+- **Why the page showed HTTP 409:** the saved Yahoo league settings became
+  older than the 24-hour freshness policy, so no starting slots were
+  available. The lineup and plan reads still return 409 in that case; the
+  gate is unchanged. The response now has a `code` of
+  `SLOT_SETTINGS_STALE`, `SLOT_SETTINGS_MISSING` or `SLOT_SETTINGS_INVALID`,
+  plus timestamps.
+- **Roster fallback:** MY ROSTER is built from `/rosters`, independently of
+  the lineup read. A SAVED ROSTER AVAILABLE notice offers RETRY LINEUP
+  ANALYSIS and VIEW TECHNICAL DETAILS. A stale saved roster is labelled as
+  a dated snapshot. A 409 without a code reads "lineup analysis was blocked
+  by the backend".
+- **IL:** saved IL occupants stay visible. Players whose eligibility still
+  lists IL are shown as currently IL eligible. A player in an IL slot whose
+  eligibility no longer lists IL is a possible IL holdover (not verified).
+  No drop is preselected.
+- **Potential moves:** with stale settings and roster, the backend
+  evaluates 0 pairs. The page says moves cannot be evaluated from the saved
+  evidence; nothing is actionable.
+- **Safety:** no Yahoo actions, provider refresh, migration or production
+  change.
+- **Limitations:** the live success path needs an authorized Yahoo refresh.
+  Games played is not in any API.
+- **Reviews:** the Fix Round 2 re-checks are a Guardian spot-check (PASS)
+  and independent QA (PASS WITH CONDITIONS, 0 defects).
+- **Next:** owner visual review, then commit approval. See
+  [current state](docs/status/current-state.md#weekly-points-maximizer-v231--roster-visibility-and-lineup-reliability-2026-12-28).
+
+### V2.3.1 follow-ups and offline learning engine V2.3.2–V2.3.3.1 (implemented locally, not committed)
+
+**Status: IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED, PENDING OWNER
+REVIEW** (recorded 2026-12-29, HEAD `b3c8aa8`). Evidence lives in untracked
+`qa-work/` folders; details are in
+[current state](docs/status/current-state.md#learning-engine-and-v231-follow-ups-2026-12-29).
+
+*Dated update (2026-12-29): now committed and pushed in the repository
+closeout commit on `main`; still **not deployed**.*
+
+- **V2.3.1 follow-ups** (`qa-work/v231-fresh-yahoo-acceptance/`,
+  `qa-work/v231-defect-correction/10-final-report.md`,
+  `qa-work/v231-r1-tiebreak/07-final-report.md`): an authorized Yahoo and
+  NBA refresh on 2026-12-28 exposed D-1 (pre-existing: Yahoo `G`/`F` were
+  expanded to core positions). Lineup, waivers and draft now share one
+  strict Yahoo slot rule (illegal plan starts 10/80 → 0/80; strict rules
+  can lower start counts on other rosters). D-2/D-3 are wording fixes. R-1
+  keeps saved Yahoo slots on exact ties only (unnecessary MOVEs 33 → 0,
+  starts and value unchanged).
+- **Learning engine (offline only):** explicit CLIs
+  (`python -m app.learning.cli`, `python -m app.learning.v2331_cli`), no
+  scheduler, no network, no database writes, no migration. A collapsed
+  MODEL PERFORMANCE section on `/matchup` (preview only) labels numbers
+  HISTORICAL BACKTEST, GENUINE PREGAME or SHADOW.
+  - V2.3.2 (`qa-work/v232-predictive-learning/22-final-report.md`): KEEP
+    CHAMPION. Model A `waiver-season-blend-phase8` W4–W8 MAE 7.4432; Model
+    E 7.3986 did not meet the pre-registered bar.
+  - V2.3.3 (`qa-work/v233-learning-from-mistakes/23-final-report.md`):
+    pregame-capture, error-intelligence and decision-history prototypes;
+    four experiments REJECTED; KEEP CHAMPION.
+  - V2.3.3.1 (`qa-work/v2331-learning-validation/`): freshness from
+    import-run timestamps only (not `player_identity.updated_at`); Yahoo
+    status classes via the canonical interpreter; explicit, fail-closed
+    prediction-store selection (store-2 only, no fallback); actual-result
+    evaluation workflow. **0 GENUINE PREDICTIONS EVALUATED, 359 pending**
+    an authorized NBA refresh. Compact BEST MOVES cards now state the
+    estimate window.
+- **Champion:** Model A, no promotion.
+- **Not authorized:** NBA refresh to score predictions, commits (order
+  V2.3.1 → V2.3.2 → V2.3.3 → V2.3.3.1), production persistence (migration
+  0007+), any scheduler, deployment.
+  *(Dated update 2026-12-29: the commits were superseded by the single
+  repository closeout commit described below. The other items are still not
+  authorized.)*
+
+### V2.3.3.2 to V2.3.3.5A and the 2026-12-29 repository closeout
+
+Release state recorded 2026-12-29. Details are in
+[current state](docs/status/current-state.md#v2332-to-v2335a-and-repository-closeout-2026-12-29).
+
+| State | V2.3 through V2.3.3.5A |
+|---|---|
+| Implemented locally | **Yes** |
+| Validated locally | **Yes**: independent reviews plus test and preview evidence in the local, git-ignored `qa-work/` |
+| Committed | The 2026-12-29 repository closeout commit on `main`. Its hash is in `git log` and in the local record `qa-work/v2335a-repository-closeout/05-commit-and-push.md` (a commit cannot contain its own hash) |
+| Pushed | The same commit, pushed to `origin/main` with a normal fast-forward |
+| Deployed to production | **NOT DONE.** Production still runs the older images started 2026-12-27, which predate V2.3. `GET /api/v1/matchup/refresh` returns 404 there |
+| Refresh enabled in production | **NO** |
+| Live Yahoo/NBA refresh through the new controls | **NOT VERIFIED.** Every run of the new controls used synthetic preview providers |
+
+- **V2.3.3.2 and V2.3.3.3 (offline learning):**
+  - adds the genuine-prediction evaluation workflow;
+  - adds a capture-3 schema, which is ready in code but has not been run;
+  - no genuine prediction has been evaluated yet, because the games were
+    not Final when checked;
+  - champion Model A is kept, and nothing is promoted.
+- **V2.3.3.4 (roster integrity):**
+  - A model-supported move with incomplete lineup evidence reads **Model
+    Supported — Lineup Impact Unverified** and is never actionable.
+  - Weekly FP impact is NOT ESTIMABLE whenever the totals are incomplete.
+  - The browser-local flag "My Yahoo roster changed since this import."
+    blocks every move until the owner confirms reconciliation. A newer
+    verified import only prompts; time never clears the flag.
+- **V2.3.3.5 (integrated usability):** the matchup refresh API and the
+  decision-first `/matchup` page.
+- **V2.3.3.5A (refresh activation and personal-use access):**
+  - access control for provider-calling writes;
+  - re-verification of the dump itself in the backup gate;
+  - synthetic preview providers;
+  - the `PERSONAL_PRIVATE` access mode;
+  - the access guard on draft sync.
+
+### Owner workflow
+
+- **Development preview:** `http://192.168.0.85:5190/matchup`. This is
+  not production, and it may be running synthetic providers.
+- **Production:** `https://192.168.0.85:18002/matchup`. It does not run
+  V2.3 or later yet.
+
+The `/matchup` page (Daily Matchup Command Center, headed WEEKLY POINTS
+MAXIMIZER) has six sections:
+
+- **DATA STATUS & REFRESH:** data freshness and the four refresh controls.
+- **TODAY'S ACTION CENTER:** today's lineup recommendation and the waiver
+  and IL cards.
+- **BEST MOVES THIS WEEK:** compact move cards with one-line alternatives.
+- **MY ROSTER:** a single roster table. Roster protection (UNDECIDED,
+  PROTECTED or OPEN TO DROP) is stored only in this browser, and PROTECTED
+  players are never drop candidates.
+- **WEEKLY OPPORTUNITIES.**
+- **ADVANCED ANALYSIS** (collapsed): the full opportunity list and the
+  INJURED LIST STRATEGY. IL management compares keep against activate,
+  preselects no drop and never moves a player automatically.
+
+**Refresh controls** (`frontend/src/MatchupRefreshToolbar.tsx`):
+
+| Control | Scope | What it does |
+|---|---|---|
+| REFRESH EVERYTHING | `YAHOO_THEN_NBA` | Yahoo first, then NBA. It stops before NBA if a Yahoo stage fails |
+| REFRESH YAHOO | `YAHOO_ONLY` | Reads league settings, the player pool, rosters, slots and statuses |
+| REFRESH NBA | `NBA_ONLY` | Reads teams and players, the schedule, game logs and season stats |
+| RECALCULATE | none (client only) | Re-reads the page's analysis from **saved data**. It sends no POST and contacts no provider |
+
+**Steps:**
+
+1. Open `/matchup`.
+2. Review data freshness. Each source shows CURRENT, PARTIAL, REFRESH
+   REQUIRED or ERROR, with its last successful time.
+3. Select a refresh scope.
+4. Confirm in the dialog (START REFRESH). Nothing starts without the
+   confirmation.
+5. Watch the progress. The page polls the database-only status every 3 s.
+   After 5 minutes it says the job is still running on the server and keeps
+   checking; it never cancels a job.
+6. Review the final status. Each stage reads SUCCEEDED, FAILED or SKIPPED
+   and says what was kept.
+7. Recalculate. After a job that saved data, the page recalculates
+   automatically; RECALCULATE re-reads at any time.
+8. Review the lineup and waiver decisions, then make any move **manually
+   in Yahoo**. The app never executes Yahoo transactions, lineup changes,
+   waiver claims or trades.
+
+The controls stay disabled, with one plain reason, until refresh is
+enabled on the server, a verified backup is READY and the access check
+passes.
+
+### Access modes
+
+Provider-calling writes go through
+`backend/app/core/owner_auth.py::require_access`. Those writes are:
+
+- `POST /api/v1/matchup/refresh`
+- `POST /api/v1/waivers/refresh`
+- `POST /api/v1/nba/import`
+- `POST /api/v1/leagues/import`
+- `POST /api/v1/players/import`
+- `POST /api/v2/draft/sessions/{id}/sync`
+
+The server-side setting `FBGM_ACCESS_MODE` selects the mode. It is never
+read from a query parameter, a header or a cookie.
+
+| Value | Mode |
+|---|---|
+| unset, empty or `OWNER_SESSION` | **OWNER_SESSION** (the default) |
+| `PERSONAL_PRIVATE` | **PERSONAL_PRIVATE** |
+| anything else | invalid: fails closed with 503 `ACCESS_MODE_INVALID` |
+
+**PERSONAL_PRIVATE** has no login, no unlock code, no owner cookie and no
+secret entry. A write is accepted only when every check below passes, in
+this order:
+
+1. **The mode is configured.** Otherwise 503
+   `PRIVATE_ACCESS_NOT_CONFIGURED`. The mode is configured only when all
+   of these hold:
+   - `FBGM_PRIVATE_CLIENT_CIDRS` is valid (rules below);
+   - `FBGM_TRUSTED_PROXY_HOPS` is an integer from 0 to 3 (default `0`);
+   - `FBGM_TRUSTED_PROXY_CIDRS` is valid (it may be empty only when hops
+     is 0);
+   - `FBGM_OWNER_ORIGIN` is valid.
+2. **The Origin matches.** Otherwise 403 `OWNER_ORIGIN_REJECTED`. The
+   `Origin` header must equal one configured origin exactly, and a present
+   `Sec-Fetch-Site` must be `same-origin`.
+3. **The client address is verified.** Otherwise 403
+   `PRIVATE_ACCESS_UNVERIFIED`.
+   - With hops = 0, the socket peer is the client and `X-Forwarded-For`
+     is ignored.
+   - With hops = N > 0, the socket peer must be inside the trusted proxy
+     CIDRs. Every `X-Forwarded-For` entry must be an IP address, and there
+     must be at least N entries. The client is the Nth entry from the
+     right, and every entry to its right must be a trusted proxy. Entries
+     further left are client-supplied and ignored.
+4. **The client is on the allowlist.** Otherwise 403
+   `PRIVATE_ACCESS_DENIED`: the derived client must be inside
+   `FBGM_PRIVATE_CLIENT_CIDRS`.
+
+The same rules apply to both CIDR lists. Each list is comma-separated, and
+one bad entry rejects the whole list. Each entry:
+
+- must be a strict network: host bits zero, so `192.168.1.0/24` is valid
+  and `192.168.1.5/24` is not;
+- must have a prefix of at least /16 (IPv4) or /48 (IPv6);
+- must lie wholly inside `10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, `::1/128` or
+  `fc00::/7`.
+
+Other PERSONAL_PRIVATE rules:
+
+- Logs record only the decision code, never an address or the forwarded
+  header.
+- The owner-session login and logout routes return 409
+  `OWNER_SESSION_DISABLED`.
+- Leave uvicorn's `FORWARDED_ALLOW_IPS` unset: the application derives the
+  client itself.
+- A source address is a boundary check, not proof of ownership. Anyone
+  using an allowlisted device can refresh.
+
+**OWNER_SESSION** keeps the existing owner-secret authentication.
+
+- **Configuration:** `FBGM_OWNER_SECRET` must be at least 43 characters,
+  and `FBGM_OWNER_ORIGIN` must be valid. Otherwise every guarded write
+  returns 503 `OWNER_AUTH_NOT_CONFIGURED`.
+- **Unlock:** `POST /api/v1/owner/session` checks, in order: configured,
+  then exact Origin, then the rate limit (429 `OWNER_AUTH_RATE_LIMITED`
+  after 5 failures in 15 minutes, per process), then the secret (401
+  `OWNER_AUTH_INVALID`).
+- **Cookie:** on success it sets `fbgm_owner`, an HMAC-SHA256-signed
+  timestamp. The cookie is HttpOnly, SameSite=Strict and Secure,
+  `Path=/api`, and valid for 30 days.
+- **Guarded writes:** checked in the order 503 not configured, then 403
+  `OWNER_ORIGIN_REJECTED`, then 401 `OWNER_AUTH_REQUIRED`.
+- **Revocation:** logout (`DELETE`) clears the cookie, but only rotating
+  the secret revokes every session.
+
+**Shared origin rules.** `FBGM_OWNER_ORIGIN` is required in both modes.
+It is one exact origin, or a comma-separated list of them. Each origin is
+`https://host[:port]`, with no path, query, fragment or user info.
+
+**Insecure preview.** Plain `http` origins and a non-Secure cookie are
+honoured only while `FBGM_OWNER_ALLOW_INSECURE_PREVIEW` is set and no
+Yahoo, OAuth or token credential is configured. If the flag is set beside
+a credential, the access layer reports not configured and fails closed.
+Never set it in production.
+
+**Refresh switch.** `MATCHUP_REFRESH_ENABLED` (default `false`) controls
+only `POST /api/v1/matchup/refresh` (403 `REFRESH_CONTROLS_DISABLED`). It
+is not an access mode.
+
+Never commit or publish secret values.
+
+#### Draft sync behaviour change (V2.3.3.5A)
+
+`POST /api/v2/draft/sessions/{id}/sync` is the only draft write that
+reaches Yahoo. It now follows the configured access mode, which is an
+**intentional security change**:
+
+- In OWNER_SESSION with no owner secret configured, draft sync fails
+  closed (503). Once a secret is set, it returns 401 until the owner
+  unlocks.
+- In PERSONAL_PRIVATE it requires the verified private-access boundary.
+
+The Draft Room has no specific message for this yet. Configure the access
+mode before any future live draft. The synchronization logic is unchanged.
+Active Yahoo draft synchronization under the new guard is **not
+verified**.
+
+### Refresh behaviour and safety
+
+- **Gate order** for `POST /api/v1/matchup/refresh`
+  (`backend/app/features/waivers/matchup_refresh.py`):
+  1. access;
+  2. body validation (422);
+  3. `MATCHUP_REFRESH_ENABLED` (403);
+  4. verified backup (412);
+  5. coordinator start (409 when another provider import holds the lock);
+  6. 202.
+
+  `GET /api/v1/matchup/refresh` reads only the database and is safe to
+  poll.
+- **Provider locking:** a PostgreSQL session-level advisory lock
+  (`backend/app/core/provider_lock.py`) allows one Yahoo or NBA import at
+  a time across processes.
+- **Duplicate jobs:** the coordinator runs at most one job per process. A
+  start during an active job joins it.
+- **Idempotency:** each start carries a `client_request_id`. Repeating the
+  latest job's id returns that job without a new run. Reusing it for a
+  different scope returns 409 `REQUEST_ID_SCOPE_MISMATCH`. This memory is
+  in-process and holds only the latest job.
+- **Ambiguous POST recovery:** on no answer, a timeout, a network error,
+  HTTP 500, 502 or 504, or an unmapped 503, the page keeps the request id
+  and re-reads status with GET only. It settles only on a job carrying
+  that id, and offers CHECK REFRESH STATUS. It never re-POSTs and never
+  claims "No data changed".
+- **Partial failure:** a failed stage saves nothing and keeps its previous
+  snapshot. Earlier committed stages are not rolled back. A combined
+  refresh stops before NBA if Yahoo failed. Provider failures map to
+  distinct codes: `PROVIDER_AUTH_FAILED`, `PROVIDER_RATE_LIMITED`,
+  `PROVIDER_ERROR`, `PROVIDER_UNAVAILABLE`, `PROVIDER_TIMEOUT` and
+  `PROVIDER_MALFORMED`. A job is never restarted automatically.
+- **Browser reload recovery:** the active request id is kept in
+  `sessionStorage` (`fbgm.matchup.refresh.v1`). After a reload, the page
+  re-attaches to the running job.
+- **Stale roster:** the owner's roster-changed flag survives refreshes and
+  reloads and clears only by explicit confirmation.
+- **Cache invalidation:** every completed or failed job clears the
+  in-process waiver context cache.
+- **Yahoo writes:** the Yahoo client stays wrapped by `GuardedYahooClient`,
+  which refuses practice-league and transaction paths.
+
+### Synthetic preview mode
+
+`FBGM_SYNTHETIC_PROVIDERS=1` (with `FBGM_SYNTHETIC_SCENARIO`: `ok`,
+`yahoo_429`, `nba_504` or `yahoo_malformed`) installs deterministic
+**preview-only** providers (`backend/app/features/waivers/synthetic_providers.py`).
+
+- **No real provider contact:** they replay rows already in the preview
+  database and **never contact real Yahoo or NBA providers**. The stored
+  OAuth token is never read.
+- **Startup refusal:** the API refuses to start if any Yahoo, OAuth or
+  token credential is configured, if the scenario is unknown, or if the
+  database holds a `yahoo_credentials` row.
+- **While active:**
+  - the page shows a SYNTHETIC PROVIDER DATA badge;
+  - the manual import routes return 503 `SYNTHETIC_PROVIDERS_ACTIVE`.
+- **Not a live-provider test:** a successful preview refresh is not a
+  live-provider integration test, and it does not mean production refresh
+  is enabled.
+- **Production:** never set the `FBGM_SYNTHETIC_*` flags there.
+
+### Refresh backup requirement
+
+Every provider-calling write except draft sync returns 412 with a backup
+code until a fresh, restore-validated backup is READY. Create the backup
+with `scripts/refresh-backup-readiness.sh`, as the operator, on the Docker
+host. It requires `--yes`, and the source container and database must be
+named explicitly.
+
+The API reads the manifest at `REFRESH_BACKUP_MANIFEST_PATH`, mounted
+read-only with its directory. The maximum age is
+`REFRESH_BACKUP_MAX_AGE_HOURS`: default 12, and at most 168.
+
+The gate re-verifies the dump itself:
+
+- it is a regular file, not a symlink;
+- its mode is 0600;
+- it has the PGDMP custom-format magic;
+- its size is exact;
+- its SHA-256 matches.
+
+The gate fails closed on any problem. It never returns or logs the path,
+checksum or database name. Backup files and manifests stay out of Git
+(`backups/` is git-ignored).
+
+The script steps, fail-closed codes and rollback are in
+[current state](docs/status/current-state.md#backup-and-rollback-v2335a).
+The production access plan, which is **not applied**, is in
+[current state](docs/status/current-state.md#production-network-plan-not-applied).
+
 ### What the page does
 
 The route is `/matchup` (`frontend/src/App.tsx`), linked as **Daily
@@ -1992,8 +2414,11 @@ suggested (`owner_rule_add_limit`).
 3. Mark players PROTECTED or OPEN TO DROP if needed.
 4. Open the Waiver Center for full detail.
 5. Make any move **manually in Yahoo**. The app is read-only analysis: it
-   does not execute Yahoo transactions, save lineups or refresh providers
-   from this page.
+   does not execute Yahoo transactions or save lineups. *(Corrected
+   2026-12-29: since V2.3.3.5 the page can start a confirmed, access- and
+   backup-gated provider refresh; see
+   [Owner workflow](#owner-workflow). Page reads still never call a
+   provider.)*
 
 ### Performance (V2.2.1)
 

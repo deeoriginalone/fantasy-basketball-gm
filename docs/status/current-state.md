@@ -1,6 +1,75 @@
-# CURRENT STATE — Daily Matchup Command Center / Weekly Points Maximizer V1–V2.2.1 Committed to Main (Not Deployed); Slice 4 Committed (Not Deployed); Yahoo Identity Blocked — 2026-12-27
+# CURRENT STATE — V2.3 Through V2.3.3.5A Implemented and Validated Locally and Committed in the 2026-12-29 Repository Closeout (NOT Deployed; Refresh NOT Enabled in Production; Live Provider Refresh Through the New Controls NOT Verified); Champion Model A Kept; V1–V2.2.1 and Slice 4 Committed (Not Deployed); Yahoo Identity Blocked — 2026-12-29
 
-**Latest milestone status (2026-12-27): Daily Matchup Command Center and
+*Previous H1 (kept for chronology): "CURRENT STATE — Learning Engine
+V2.3.2–V2.3.3.1 (Offline, Champion Model A Kept), V2.3.1 With D-1/D-2/D-3
+and R-1 Corrections, and V2.3 Implemented Locally (All Not Committed, Not
+Deployed, Pending Owner Review); V1–V2.2.1 Committed to Main (Not
+Deployed); Slice 4 Committed (Not Deployed); Yahoo Identity Blocked —
+2026-12-29".*
+
+**Latest milestone status (2026-12-29): V2.3 through V2.3.3.5A repository
+closeout.** Each state is tracked separately:
+
+| State | Status |
+|---|---|
+| IMPLEMENTED LOCALLY | **DONE**: V2.3, V2.3.1, V2.3.2, V2.3.3, V2.3.3.1, V2.3.3.2, V2.3.3.3 (evaluation gate only, no source change), V2.3.3.4, V2.3.3.5 and V2.3.3.5A |
+| VALIDATED LOCALLY | **DONE**: independent reviews and test and preview evidence recorded in local `qa-work/` (summary below) |
+| COMMITTED | **This closeout commit on `main`.** The hash is recorded in `git log` and in `qa-work/v2335a-repository-closeout/05-commit-and-push.md`; a commit cannot contain its own hash. Base: `b3c8aa8` |
+| PUSHED | The same commit, pushed to `origin/main` with a normal fast-forward. The push result is recorded in `05-commit-and-push.md` |
+| DEPLOYED | **NOT DONE.** Production runs the older images started 2026-12-27; it does not serve V2.3+ (`GET /api/v1/matchup/refresh` returns 404). Deployment is not authorized |
+| LIVE PROVIDER VERIFIED (new refresh controls) | **NOT VERIFIED.** Every refresh-control run used synthetic preview providers. Production refresh is **not enabled** |
+
+Details are in
+[V2.3.3.2 to V2.3.3.5A and Repository Closeout](#v2332-to-v2335a-and-repository-closeout-2026-12-29).
+
+**Earlier milestone status (2026-12-29, Phase K): V2.3.1 follow-ups and the
+offline learning engine (V2.3.2, V2.3.3, V2.3.3.1)** — recorded in the Phase K
+documentation closeout; all of it was uncommitted and pending owner review
+at that time. *(Dated correction 2026-12-29: committed in the repository
+closeout commit above; still not deployed.)*
+
+| Field | Value |
+|---|---|
+| Scope | V2.3.1 fresh-Yahoo acceptance with D-1/D-2/D-3 corrections and the R-1 saved-slot tie-break; V2.3.2 offline predictive backtest; V2.3.3 offline learning from mistakes; V2.3.3.1 learning-engine validation corrections |
+| Status | **IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED; OWNER VISUAL REVIEW PENDING** (HEAD `b3c8aa8` = `origin/main`; nothing staged) |
+| Champion | Model A `waiver-season-blend-phase8`, **kept** (KEEP CHAMPION). No challenger promoted |
+| Genuine predictions | 359 GENUINE PREGAME (store-2), **0 GENUINE PREDICTIONS EVALUATED**, 359 pending an authorized NBA refresh |
+| V2.3.3.1 reviews | Independent QA, data-quality and Repository Guardian reviews (owner prompt §18–§20) are **not yet recorded** in `qa-work/v2331-learning-validation/` |
+| Next step | **Owner visual reviews, then separately authorized NBA refresh and commits in order V2.3.1 → V2.3.2 → V2.3.3 → V2.3.3.1** |
+
+Details are in
+[Learning Engine and V2.3.1 Follow-ups](#learning-engine-and-v231-follow-ups-2026-12-29).
+
+**Milestone status (2026-12-28): Weekly Points Maximizer V2.3.1 —
+Roster Visibility and Lineup Reliability** *(Dated correction 2026-12-29: committed in the repository closeout
+commit; still not deployed.)*
+
+| Field | Value |
+|---|---|
+| Scope | Saved-roster fallback when the lineup read fails; structured slot-settings 409 detail (gate unchanged); IL and potential-move display on stale evidence |
+| Status | **V2.3.1 IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED** (built on the uncommitted V2.3 tree; HEAD `b3c8aa8`) |
+| Reviews | Fix Round 2 re-checks: Guardian spot-check PASS; independent QA PASS WITH CONDITIONS (0 defects). Data-quality review: PASS WITH CONDITIONS |
+| Next step | **Owner visual review, then commit approval** |
+
+Details are in
+[Weekly Points Maximizer V2.3.1](#weekly-points-maximizer-v231--roster-visibility-and-lineup-reliability-2026-12-28).
+
+**Milestone status (2026-12-27): Weekly Points Maximizer V2.3 —
+Hybrid Dashboard Redesign of `/matchup`** *(Dated correction 2026-12-29: committed in the repository closeout
+commit; still not deployed.)*
+
+| Field | Value |
+|---|---|
+| Scope | Presentation-only frontend redesign of `/matchup`; no backend, scoring or eligibility change |
+| Status | **IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED** (worktree on HEAD `b3c8aa8`) |
+| Reviews | Independent QA: PASS WITH CONDITIONS; data-quality review: PASS; Repository Guardian review: PASS WITH CONDITIONS (owner visual review; commit by explicit paths only) |
+| Next step | **Owner visual review before commit** |
+
+Details are in the section
+[Weekly Points Maximizer V2.3 — Hybrid Dashboard Redesign](#weekly-points-maximizer-v23--hybrid-dashboard-redesign-2026-12-27)
+below.
+
+**Previous milestone status (2026-12-27): Daily Matchup Command Center and
 Weekly Points Maximizer, V1 through V2.2.1**
 
 | Field | Value |
@@ -85,6 +154,754 @@ V1 to V2.2.1 section below.*
 [evidence gate](../sessions/2026-12-26.md).** Yahoo flag
 semantics and the snapshot’s link to the current account remain unverified.
 Configured analysis is unchanged. No resolver or UI change.
+
+## V2.3.3.2 to V2.3.3.5A and Repository Closeout (2026-12-29)
+
+**Recorded 2026-12-29 by the documentation auditor, under the owner's
+closeout authorization** (`qa-work/v2335a-repository-closeout/logs/owner-prompt.txt`
+§1, §6–§15). That authorization covers documentation, explicit-file
+staging, one scoped commit and a fast-forward push. It does **not**
+cover:
+
+- deployment, container recreation, production DB writes or migrations;
+- live Yahoo, NBA or Fantrax refresh, or OAuth changes;
+- Yahoo transactions or lineup changes;
+- model promotion.
+
+The evidence below is in local, git-ignored `qa-work/` folders and is
+summarized, not replaced, here. The figures are as recorded by those
+reports; this documentation pass re-ran none of them.
+
+### State by milestone
+
+| Milestone | Implemented locally | Validated locally | Evidence |
+|---|---|---|---|
+| V2.3.3.2 First genuine prediction evaluation (offline) | Yes | Yes: QA PASS WITH CONDITIONS | `qa-work/v2332-genuine-evaluation/19-final-report.md` |
+| V2.3.3.3 First genuine results (evaluation gate; no source change) | n/a (no code) | Yes: DQ and Guardian PASS WITH CONDITIONS | `qa-work/v2333-first-genuine-results/07-final-report.md` |
+| V2.3.3.4 Yahoo roster reconciliation and weekly recommendation integrity | Yes (frontend only) | Yes: QA PASS, DQ PASS, Guardian PASS WITH CONDITIONS (owner gates only) | `qa-work/v2334-roster-integrity/07-final-report.md` |
+| V2.3.3.5 Integrated data refresh and decision-first UI | Yes | Yes: Automation, DQ, QA and Guardian all PASS | `qa-work/v2335-integrated-usability/04-final-report.md` |
+| V2.3.3.5A Refresh activation (owner auth, backup gate re-verification, synthetic providers) | Yes | Yes: Automation PASS, DQ PASS, QA PASS, Guardian PASS WITH CONDITIONS (production activation conditions) | `qa-work/v2335a-refresh-activation/05-final-report.md` |
+| V2.3.3.5A Personal-use access (`PERSONAL_PRIVATE`, draft-sync guard) | Yes | Yes: Automation, QA and Guardian PASS WITH CONDITIONS | `qa-work/v2335a-personal-access/final-report.md`, `reviews/verdicts.md` |
+
+The commit, push, deployment and live-provider states for all of these are
+those in the table at the top of this file:
+
+- committed and pushed in the closeout commit;
+- deployment **NOT DONE**;
+- live provider refresh through the new controls **NOT VERIFIED**.
+
+### What is now implemented (source of truth: code)
+
+- **Learning (V2.3.3.2 / V2.3.3.3):**
+  - the genuine-prediction evaluation workflow and the
+    `v2332-pregame-capture-3` schema, which is ready in code but has not
+    been run;
+  - 0 genuine Model A predictions were evaluated when recorded, because
+    the games were not Final;
+  - champion Model A is kept and promotion is not justified;
+  - V2.3.3.3 found the saved roster stale against the owner's
+    transcription. That finding is dated and does not describe the
+    current roster.
+- **V2.3.3.4:**
+  - Best Moves separates the MODEL, LINEUP, FP and YAHOO verdicts.
+  - A model-supported pair with an incomplete lineup scenario is "Model
+    Supported — Lineup Impact Unverified" and is never actionable.
+  - FP is NOT ESTIMABLE when totals are incomplete.
+  - A browser-local roster-changed flag blocks moves until the owner
+    confirms reconciliation.
+- **V2.3.3.5:**
+  - `GET` and `POST /api/v1/matchup/refresh` with the scopes
+    `YAHOO_THEN_NBA`, `YAHOO_ONLY` and `NBA_ONLY`, reusing the existing
+    `RefreshCoordinator`, `ProviderImportLock` and `GuardedYahooClient`;
+  - per-source readiness;
+  - `scripts/refresh-backup-readiness.sh`;
+  - the six-section decision-first `/matchup` page;
+  - no migration and no scoring change.
+- **V2.3.3.5A refresh activation:**
+  - access control on the five provider writes;
+  - the backup gate (412) on those writes, which now re-verifies the dump;
+  - distinct provider failure codes;
+  - ambiguous-POST reconciliation;
+  - reload recovery;
+  - synthetic preview providers
+    (`backend/app/features/waivers/synthetic_providers.py`).
+- **V2.3.3.5A personal-use access:**
+  - `FBGM_ACCESS_MODE` (`OWNER_SESSION` default, `PERSONAL_PRIVATE`) in
+    `backend/app/core/owner_auth.py`;
+  - the settings in `backend/app/core/config.py`;
+  - the draft-sync guard in `backend/app/features/draft/router.py`;
+  - `frontend/vite.config.ts` `xfwd: true`, for the dev and preview proxy
+    only.
+
+  The operator-facing rules are in the README sections
+  [Access modes](../../README.md#access-modes) and
+  [Refresh behaviour and safety](../../README.md#refresh-behaviour-and-safety).
+
+### Validation recorded in the evidence (not re-run by this documentation pass)
+
+- **Personal-access final tree**
+  (`qa-work/v2335a-personal-access/final-report.md` §3):
+  - backend full suite on disposable PostgreSQL: 2308 passed, 2 skipped,
+    1 xfailed;
+  - frontend units: 437 pass, 0 fail, 1 todo;
+  - `tsc` and build OK, with 0 secrets in the bundle;
+  - Playwright: matchup 169/169, waivers 80/80 (desktop and mobile).
+- **Live boundary checks on the synthetic preview:** allowed device 202
+  with no cookie; 409 `OWNER_SESSION_DISABLED`; 403
+  `OWNER_ORIGIN_REJECTED`; 403 `PRIVATE_ACCESS_DENIED`; 403
+  `PRIVATE_ACCESS_UNVERIFIED` for an untrusted peer with a forged XFF;
+  412 `MANIFEST_MISSING`; 503 `PRIVATE_ACCESS_NOT_CONFIGURED` for a
+  `0.0.0.0/0` allowlist.
+- **Browser demo:** all three scopes SUCCEEDED (synthetic), RECALCULATE
+  sent no non-GET request, and there were 0 console errors.
+- **The closeout's own re-verification** (staging and suites) is recorded
+  by its owner under `qa-work/v2335a-repository-closeout/`.
+- **Not executed:**
+  - any live Yahoo or NBA refresh through the new controls;
+  - any production access-mode, environment or Compose change;
+  - any production backup run;
+  - active Yahoo draft sync under the new guard.
+
+### Production facts (unchanged by this closeout)
+
+Read-only checks recorded 2026-12-29 in
+`qa-work/v2335a-personal-access/final-report.md` §3 and
+`qa-work/v2335a-refresh-activation/04-release-readiness.md` §1:
+
+- **Images:** production runs the `fantasy-basketball-gm-api` and
+  `-frontend` images built and started 2026-12-27 (about 09:42–09:43Z).
+  They predate V2.3 and do not serve `/api/v1/matchup/refresh` (404).
+- **Migrations:** `schema_migrations` holds 6 rows, maximum
+  `0006_observer_connections`. V2.3–V2.3.3.5A adds **no migration**.
+- **Data:** the latest roster import is 2026-12-28 11:35:41Z, with 1,298
+  `nba_games` rows (dated observation).
+- **Untouched:** production containers, the database and the Compose
+  configuration were untouched by V2.3.3.5A and by this closeout.
+  The production `docker-compose.yml` sets none of
+  `MATCHUP_REFRESH_ENABLED`, `FBGM_ACCESS_MODE`, `FBGM_OWNER_*` or
+  `REFRESH_BACKUP_MANIFEST_PATH`, and no backup directory is mounted.
+- **Prediction store:** immutable artifacts are OK. The
+  `learning-summary.json` checksum mismatch predates this work and is
+  unchanged.
+
+### Draft sync release note (intentional security behaviour change)
+
+`POST /api/v2/draft/sessions/{id}/sync` calls Yahoo
+(`sync_yahoo_draft_results`). It now carries `require_access`:
+
+- In OWNER_SESSION with no owner secret configured, it fails closed with
+  503 `OWNER_AUTH_NOT_CONFIGURED`. With a secret set, it returns 401 until
+  the owner unlocks.
+- In PERSONAL_PRIVATE it requires the verified private-access boundary.
+
+Other notes:
+
+- Other draft writes are local-only and unchanged, and so is the
+  observer authentication.
+- The Draft Room has no specific message for the new responses.
+- Draft synchronization logic was not modified.
+- Active Yahoo draft synchronization under the guard is **not verified**.
+- Impact is low while no draft is live. Configure the access mode before
+  any future live draft.
+
+### Production network plan (not applied)
+
+**Documentation only. Nothing here has been applied.** Compose, Caddy,
+nginx and Docker networking are unchanged. Every address must be verified
+against the actual production topology at activation time.
+
+- **Production origin:** `https://192.168.0.85:18002`. Caddy publishes
+  `0.0.0.0:18002->443`.
+- **Proxy chain:** the chain observed read-only on 2026-12-29
+  (`qa-work/v2335a-personal-access/logs/private-boundary-evidence.md`)
+  was client → Caddy → frontend nginx (`proxy_add_x_forwarded_for`) →
+  api. The API's socket peer is nginx, so `FBGM_TRUSTED_PROXY_HOPS=2` is
+  the candidate value.
+- **Candidate trusted proxies:** nginx `172.21.0.4/32` and Caddy
+  `172.21.0.5/32`. These are observed container addresses on the default
+  Compose network, which is dynamically assigned. They are not stable
+  until pinned.
+- **Repository Guardian finding N1:** never trust the whole `172.21.0.0/16`
+  Docker subnet. It includes the gateway `172.21.0.1`, which host
+  processes can use. Trust only verified proxy peers as /32.
+- **Client allowlist candidates:** the owner's desktop LAN and tailnet
+  addresses. These were historically observed and are recorded only in
+  the [2026-12-29 session record](../sessions/2026-12-29.md). They must be
+  re-verified; the LAN address needs a DHCP reservation.
+- **Never copy from the preview:** the preview-only allowlist entry, or
+  `FBGM_OWNER_ALLOW_INSECURE_PREVIEW`. Leave `FORWARDED_ALLOW_IPS` unset.
+
+**Proposed static-IP Compose change (not applied).** `docker-compose.yml`
+declares no networks today, so all services share the default project
+network. To pin the proxies:
+
+1. Declare that network with a fixed IPAM subnet (`networks: default:
+   ipam: config: - subnet: <verified subnet>`).
+2. Give `frontend` and `caddy` `networks: default: ipv4_address:
+   <verified address>`.
+
+Implications:
+
+- Changing the IPAM configuration of an existing network requires
+  removing and recreating that network. Every service attached to it
+  (db, api, frontend, caddy) must be detached and re-attached. Plan a
+  brief outage.
+- The database data stays in the `postgres_data` volume.
+- The pinned addresses must lie outside any range Docker might assign to
+  other containers.
+- This requires separate owner authorization and a fresh verified backup
+  first.
+
+**Unresolved requirements (owner):**
+
+1. **Router port-forward:** verify there is no forward for 18002 or 5190
+   (a hairpin test from inside cannot prove it).
+2. **UPnP mapping:** verify there is none.
+3. **Desktop DHCP reservation:** reserve the desktop's address. An
+   address change fails closed; address reuse by another device would
+   grant access.
+4. **Trusted proxy address stability:** pin and verify the proxy
+   addresses.
+
+Until items 1 and 2 are confirmed, production refresh stays disabled
+(`MATCHUP_REFRESH_ENABLED=false`).
+
+### Backup and rollback (V2.3.3.5A)
+
+`scripts/refresh-backup-readiness.sh` is run by the operator on the Docker
+host. There is no default target: it needs `--yes`, `-d DB_NAME` and
+either `-c CONTAINER` or `-p PROJECT -s SERVICE`. Without `--yes` it only
+prints the target, creates nothing, and exits 3.
+
+The script runs in four steps:
+
+1. **Snapshot.** One `REPEATABLE READ READ ONLY` transaction exports a
+   snapshot and counts the rows of every public base table (the table
+   inventory). `pg_dump -Fc --snapshot=…` then dumps exactly that state,
+   as a **PostgreSQL custom-format** archive. `created_at` is the
+   snapshot instant.
+2. **Dump checks.** With `umask 077` and `chmod 600` (**restricted
+   permissions**), the script checks that the dump is a regular file with
+   the `PGDMP` magic and is not empty. It then records the **SHA-256
+   checksum** and the size.
+3. **Disposable restore.** A throwaway `postgres:16-alpine` container
+   starts on a new `--internal` network, with tmpfs data and no published
+   ports. The script re-checks the checksum, runs **`pg_restore --list`**
+   (the entry count must be > 0), restores with `pg_restore
+   --exit-on-error`, and **compares row counts table by table** against
+   the inventory; the table sets must match. The container and network
+   are always removed.
+4. **Manifest.** The **backup manifest** (version 2, mode 600) is written
+   atomically beside the dump. It records the format, sha256, size,
+   timestamps, database, table inventory, file mode, dump basename,
+   `pg_restore_list_ok`, the entry count, and `restore_validation`
+   (method `disposable_container`, tables compared, `row_counts_match`).
+
+**Fail-closed behaviour of the script.** Any failure exits non-zero,
+deletes only this run's dump and writes **no** manifest. In addition:
+
+- an exclusive `flock` stops concurrent runs;
+- dump names are unique and never overwrite;
+- the dump referenced by the current manifest is never deleted;
+- fault injection is refused against containers named
+  `fantasy-basketball-gm*`.
+
+**Fail-closed behaviour of the API gate**
+(`backend/app/features/waivers/matchup_refresh.py::backup_readiness`).
+READY requires all of the following:
+
+- a configured path;
+- a valid maximum age (above 0 and at most 168 hours; default 12);
+- a regular, private (0600) manifest no larger than 1 MiB;
+- valid fields;
+- `restore_validated`;
+- no future timestamps (5-minute skew);
+- **backup age** within `REFRESH_BACKUP_MAX_AGE_HOURS`;
+- recorded restore verification;
+- a dump that re-verifies: regular file, not a symlink, mode 0600, PGDMP
+  magic, exact size, SHA-256.
+
+The codes are `BACKUP_NOT_CONFIGURED`, `BACKUP_GATE_MISCONFIGURED`,
+`MANIFEST_MISSING`, `MANIFEST_UNREADABLE`, `MANIFEST_PERMISSIONS`,
+`MANIFEST_INVALID`, `RESTORE_NOT_VALIDATED`, `BACKUP_IN_FUTURE`,
+`BACKUP_TOO_OLD`, `BACKUP_RESTORE_UNVERIFIED`, `BACKUP_DUMP_MISSING`,
+`BACKUP_DUMP_PERMISSIONS`, `BACKUP_NOT_CUSTOM_FORMAT` and
+`BACKUP_CHECKSUM_MISMATCH`. The protected writes return 412 with the code
+only, never a path, checksum or database name.
+
+**Expected write scope**
+(`qa-work/v2335a-refresh-activation/04-release-readiness.md` §8):
+
+- A refresh writes only the existing provider-import tables, through the
+  existing importers: league settings, players, rosters and slots, and
+  NBA teams, players, games, logs and stats.
+- There are no schema changes and no Yahoo writes; Yahoo transactions
+  executed is always 0.
+- GET routes never call providers.
+
+**Rollback readiness** (plan, not executed), in order of escalation:
+
+1. `MATCHUP_REFRESH_ENABLED=false` (disables only the matchup buttons), or
+   `FBGM_ACCESS_MODE=OWNER_SESSION` with no secret, which makes every
+   guarded write return 503.
+2. Redeploy the current production images. They must be tagged as
+   rollback images (for example `:pre-v2335a`) before any deployment;
+   the evidence records no such tag yet.
+3. If a refresh wrote bad data, restore the verified dump the manifest
+   names. This needs owner approval. Stop the api, run `pg_restore
+   --clean --if-exists`, verify row counts against `table_inventory`, then
+   start the api.
+
+No migration needs reversing.
+
+**Rules:**
+
+- Never put backup files or manifests in Git (`backups/` and `qa-work/`
+  are git-ignored).
+- Never restore preview or `qa-work` dumps into production.
+- No production backup was run and no database was restored during this
+  closeout.
+
+## Learning Engine and V2.3.1 Follow-ups (2026-12-29)
+
+*(Dated correction 2026-12-29: the work below was committed in the V2.3.3.5A
+repository closeout commit; it is still NOT deployed. The status line below is
+kept as recorded.)*
+
+**Status: ALL WORK BELOW IS LOCAL, UNCOMMITTED, NOT DEPLOYED AND PENDING
+OWNER REVIEW.** HEAD `b3c8aa8` = `origin/main`, nothing staged. Evidence is
+in untracked `qa-work/` folders (never to be committed). This section
+summarizes the final reports; it does not replace them, and nothing here is
+a production or live-accuracy claim. Recorded in the Phase K documentation
+closeout (`qa-work/v2331-learning-validation/13-documentation-closeout.md`).
+
+Production containers are unchanged throughout (api 2026-12-27T09:43:22Z,
+frontend 09:43:23Z, db 2026-12-26T19:48:53Z, caddy 23:56:22Z; migrations
+0001–0006). No Yahoo transaction, scheduler, migration or promotion was run.
+The only provider calls were the owner-authorized imports listed under
+V2.3.1 below.
+
+### V2.3.1 fresh-Yahoo acceptance, D-1/D-2/D-3 corrections and R-1 tie-break (2026-12-28)
+
+Sources: `qa-work/v231-fresh-yahoo-acceptance/` (04, 07, 07a, 08–14),
+`qa-work/v231-defect-correction/10-final-report.md`,
+`qa-work/v231-r1-tiebreak/07-final-report.md`.
+
+- **Authorized refreshes (once each, no retries):** Yahoo league import and
+  player/roster import through the production HTTPS front door, committed
+  2026-12-28 11:35:12Z and 11:35:41Z (`04-yahoo-refresh-result.md`); one
+  NBA import (`season=2026-27`, `recent_days=30`), `imported_at`
+  2026-12-28T11:54:43Z, latest game 2026-12-27 (`07a-nba-refresh-result.md`).
+  Production containers were not recreated. Guardian INFO-a1: one
+  refresh-token grant rewrote the encrypted `yahoo_credentials` row; the
+  owner has not yet acknowledged it (`14-guardian-review.md`, C3).
+- **Acceptance verdicts (pre-correction):** lineup FAIL on D-1 (`07`);
+  roster PASS (`08`); waivers PASS WITH CONDITIONS (`09`); IL PASS WITH
+  CONDITIONS (`10`); browser PASS (`11`); independent QA baseline FAIL on
+  D-1, stopped early for the correction (`12`); data quality PASS WITH
+  CONDITIONS (`13`); Guardian PASS WITH CONDITIONS (`14`).
+- **D-1 (MAJOR, pre-existing in committed code):** Yahoo `G` was treated as
+  PG+SG and `F` as SF+PF, giving 10/80 illegal plan starts and an illegal
+  Barrett SG→PG move. **Corrected locally:** one shared strict slot rule
+  (`services/draft/utility._slot_accepts`, `metrics.eligible_position_labels`;
+  `_canonical_position` keeps its expansion only for draft scarcity
+  statistics); waivers and lineup use it. Result on the same snapshot:
+  illegal starts 10/80 → 0/80, starts 80 → 80, value 2335.41 → 2335.41.
+  Strict eligibility can **lower** start counts on other rosters (a
+  synthetic 7-wing roster gives 6, not 7), which is correct under Yahoo
+  rules.
+- **D-2 (LOW):** O-status bench reason now names the saved Yahoo status.
+  **D-3 (LOW):** /waivers coverage wording explains why it stays PARTIAL
+  (per-player rows) while the lineup plan is COMPLETE (team-schedule
+  manifest); no completeness was manufactured.
+- **Open-slot wording extension (Guardian MINOR-1):** `_open_slot_reason` no
+  longer claims "no eligible player" when an eligible starter fills another
+  slot. **Owner acceptance requested.**
+- **D-fix reviews:** independent QA, data quality and Guardian all PASS WITH
+  CONDITIONS (`v231-defect-correction/07`–`09`).
+- **R-1 saved-slot tie-break:** `optimize_lineup(..., saved_slots=…)` ranks
+  (starts, exact value, −uncertain, −stability); saved Yahoo slots only break
+  exact ties. Unnecessary plan MOVEs 33 → 0; starts and value bit-identical
+  (80 / 2335.41); 0/80 illegal. QA and Guardian PASS WITH CONDITIONS
+  (`v231-r1-tiebreak/05`, `06`). Limitations: future plan days are compared
+  with today's saved slots (future Yahoo lineups are not stored) — tie labels
+  only (INFO-2); exact summation can reorder near-ties (INFO-1).
+- **Tests at R-1 close:** backend 1098 passed, frontend unit 246/246,
+  matchup Playwright 110, waivers Playwright 62, live preview spec 2/2.
+- **Carried follow-ups:** DQ-1 (no final-game filter), DQ-2 (0.0 with
+  `value_complete=true`), DQ-3 (schedules from old-team rows; higher
+  priority); possible IL holdovers on other teams (t.7, t.3).
+- **Status:** uncommitted; **owner visual review pending** (preview
+  http://192.168.0.85:5190/matchup and /waivers).
+
+### V2.3.2 Predictive Intelligence and Continuous Learning (offline)
+
+Source: `qa-work/v232-predictive-learning/22-final-report.md`.
+
+- **Verdict: KEEP CHAMPION.** Model A `waiver-season-blend-phase8`
+  (artifact sha256-verified) remains champion. Pooled held-out windows
+  W4–W8 (4,428 player-games, 437 players): **A MAE 7.4432**; best
+  challenger **E (matchup) MAE 7.3986**, ΔMAE −0.045 [−0.086, −0.002] —
+  statistically but not materially better (−0.60 % against the
+  pre-registered −1 % / −0.10 FP bars, `04a` sha256 9bc822dc…), so it
+  **failed the bar**. B, C, D also kept. MATCHUP MODEL NOT VALIDATED.
+- Lineup and transaction studies are **COUNTERFACTUAL** on current rosters;
+  historical decision outcomes are **OUTCOME NOT VERIFIABLE**. The
+  transaction simulator is not the production Waiver Center path and its
+  scenarios are not recommendations.
+- Prediction history (22,140 records) is all BACKTEST REPLAY. Learning runs
+  only through an explicit offline CLI (`python -m app.learning.cli`): no
+  scheduler, network or database.
+- Drift: Model A HEALTHY; watch item W8 under-prediction bias +0.62 FP/game
+  (below threshold).
+- Reviews: independent QA PASS; data quality PASS WITH CONDITIONS;
+  repository review PASS for engineering findings, NOT COMMIT READY until
+  owner conditions are met. Tests: full backend 1,247 passed.
+- Preview: collapsed MODEL PERFORMANCE section on `/matchup`, every number
+  labelled HISTORICAL BACKTEST. Endpoint not deployed (production 404).
+
+### V2.3.3 Continuous Learning From Mistakes (offline prototype)
+
+Source: `qa-work/v233-learning-from-mistakes/23-final-report.md`.
+
+- **Genuine pregame capture (prototype, local):** store-2 holds 359 GENUINE
+  PREGAME Model A predictions (created 2026-12-28T23:59:38Z, 13 games
+  Dec 28–29) plus 1,436 SHADOW (B–E). Store-1 (legacy schema) is preserved
+  and not counted. 0 evaluated.
+- **Error intelligence (HISTORICAL BACKTEST, Model A, W4–W8):** MAE 7.44,
+  bias +0.32 (NO PATTERN overall). SUPPORTED associations (not causes):
+  back-to-backs (+1.68 FP), after a hot stretch (+1.70 FP), two opponents.
+  No cause is VERIFIED.
+- **Experiments:** EXP-1…4 pre-registered (`14a` sha256 348f1d65…), all
+  **REJECTED**; hypotheses were drawn from the same windows (disclosed).
+- **Verdict: KEEP CHAMPION.** Retraining blocked (0 of 1,000 required
+  genuine outcomes).
+- **Decision history / learning:** prototype only (`decision_history.py`,
+  disposable PostgreSQL); **DECISION LEARNING NOT YET VERIFIABLE**.
+- **Persistence:** disposable prototype in
+  `backend/tests/v233_persistence_prototype.py`; not in
+  `core/migrations.py`.
+- Reviews: QA PASS; data quality PASS WITH CONDITIONS (N1 store-2 freshness
+  mislabel, N2 null-status semantics, D3 card wording); Guardian PASS WITH
+  CONDITIONS. Tests: full backend 1,384 passed.
+
+### V2.3.3.1 Learning-Engine Validation corrections
+
+Sources: `qa-work/v2331-learning-validation/01`–`12`, `14`. Independent QA,
+data-quality and Repository Guardian reviews (owner prompt §18–§20) and the
+§22 final report are **not yet present** in that folder.
+
+- **Freshness (corrects V2.3.3 N1)** — `backend/app/learning/freshness.py`
+  (`v2331-source-freshness-1`), future captures only (`03`). Freshness
+  comes only from **import-run timestamps** (`imported_at` of
+  `league_settings`, `players`, `rosters`, `nba_games`, `player_game_logs`
+  and `nba_player_season_stats`). `player_identity.updated_at` is a
+  row-change time and is **REJECTED**. A missing required stamp gives
+  SOURCE FRESHNESS UNVERIFIED. Thresholds are the canonical Waiver Center
+  ones (Yahoo 24 h, NBA 7 d; exactly at the threshold is FRESH). Versioned
+  re-assessment of store-2 (`runs/store2-reassessment-2`, store unmodified):
+  Model A 327 STALE / 32 FRESH (stored) → 359 FRESH. Run 1 is
+  DEFECTIVE — SUPERSEDED, preserved.
+- **Yahoo status semantics (corrects N2)** —
+  `backend/app/learning/status_semantics.py` maps the canonical
+  `interpret_yahoo_status` reasons onto classes EXPLICIT STATUS, VERIFIED NO
+  DESIGNATION, STALE STATUS EVIDENCE, UNRECOGNIZED STATUS, UNVERIFIED
+  IDENTITY, MISSING STATUS EVIDENCE; a missing field is never "healthy"
+  (`04`). Store-2 Model A: 38 EXPLICIT (O 31, Q 7), 318 VERIFIED NO
+  DESIGNATION, 3 UNVERIFIED IDENTITY.
+- **Prediction-store selection** — `backend/app/learning/store_selection.py`
+  (`v2331-store-selection-1`, `05`). Selection is explicit by registered id;
+  only `v233-pregame-store-2` (sha256 `b3d77198…4bb9b`, 1,795 records) is
+  approved; integrity, hash chain, count and head are verified; any failure
+  **fails closed** with **no fallback** and no newest-file selection;
+  provenance is recorded in every evaluation output.
+- **Actual-result evaluation** — `backend/app/learning/genuine_evaluation.py`
+  and `v2331_cli evaluate` (`06`–`08`): counting `002` games only; Final
+  only; DNP is participation only; postponed/cancelled/missing/unknown
+  membership excluded; leakage and result-before-tipoff refused; frozen
+  predictions never modified. **Real run (`runs/genuine-evaluation-1`):
+  0 GENUINE PREDICTIONS EVALUATED, 359 pending** — 0 NBA game logs dated
+  2026-12-28 or later exist. All metrics null; champion/challenger and the
+  four historical patterns are INSUFFICIENT EVIDENCE (`09`). Correct
+  behaviour is demonstrated only on SYNTHETIC TEST fixtures.
+- **Champion protection** (`10`): Model A unchanged (`production.py`
+  byte-identical); no promotion path; `04a`/`14a` hashes unchanged.
+- **Compact BEST MOVES wording** (`11`, `frontend/src/matchupDashboard.js`):
+  the card now states the window, e.g. "ESTIMATED +4.6 YAHOO FP OVER NEXT 7
+  DAYS (Mon, Dec 28, 2026 – Sun, Jan 3, 2027, Pacific) (HISTORICAL-RATE
+  SCENARIO — NOT A VALIDATED PROJECTION)". Wording only; minimal 2-line
+  hunk in `frontend/tests/matchup.spec.ts`.
+- **MODEL PERFORMANCE UI** (`12`): shows PREDICTIONS RECORDED 359 /
+  EVALUATED 0 / PENDING 359 (GENUINE PREGAME) and "GENUINE OUTCOMES
+  PENDING; AUTHORIZED NBA REFRESH REQUIRED".
+- **Tests (implementer, `14`):** RED first; full backend 1497 passed,
+  1 skipped (real store-2 not mounted in the harness); frontend unit
+  273/273, `tsc` OK; matchup Playwright 112/112 (after the spec hunk);
+  waivers Playwright 62/62. Separation proof: only permitted files changed;
+  prediction stores byte-identical.
+
+### Current champion
+
+**Model A `waiver-season-blend-phase8` — no promotion.** Every challenger
+verdict is KEEP CHAMPION (V2.3.2, V2.3.3, V2.3.3.1). Promotion is an
+explicit owner action, and decision validation is unattainable from stored
+history, so the best possible future verdict is PROMOTION PENDING DECISION
+VALIDATION.
+
+### Remaining decision-history gaps
+
+- No historical rosters, lineups, IL, transactions, waiver pools, injury
+  status or stat-correction history (V2.3.2 `02`, V2.3.3 `03`).
+- Decision history exists only as a prototype, not wired into the app; no
+  real decision records; owner execution is UNKNOWN; DECISION LEARNING NOT
+  YET VERIFIABLE (V2.3.3 `10`, `11`).
+- Recommendations are not frozen, so original snapshots are NOT
+  REPRODUCIBLE (V2.3.3 `12`).
+- Future plan days use today's saved Yahoo slots for tie-breaks (R-1
+  INFO-2).
+- Store-2 lacks recent-form inputs and minutes forecasts for Model A, so
+  those segments stay UNAVAILABLE (V2.3.3.1 `08`, `09`).
+- Genuine pregame outcomes: 0 evaluated; live accuracy cannot be claimed.
+
+### Required future authorizations (none granted by this record)
+
+1. Owner visual reviews: V2.3 / V2.3.1 including D-1/D-2/D-3, MINOR-1 wording
+   and R-1; V2.3.2 MODEL PERFORMANCE; V2.3.3 learning section; V2.3.3.1
+   genuine counts and BEST MOVES wording. Acceptance of KEEP CHAMPION.
+2. One NBA refresh after the Dec 28–29 games are Final, to score the 359
+   store-2 predictions (separate authorization).
+3. V2.3.3.1 independent QA, data-quality and Guardian reviews (§18–§20).
+4. Commits, in order **V2.3.1 → V2.3.2 → V2.3.3 → V2.3.3.1** (the V2.3.1
+   commit carries the uncommitted V2.3 tree it is built on), by explicit
+   paths only, never `qa-work/`.
+5. **Not authorized:** production persistence (migration 0007+, needs
+   postgres-guardian and recovery-guardian), any scheduler, deployment.
+
+### Fix Round 1 addendum (2026-12-29)
+
+*Append-only. The text above was written before V2.3.3.1 Fix Round 1 and is
+kept as recorded. Where it conflicts with this addendum, this addendum wins.
+Still uncommitted, not deployed, pending owner review.*
+
+- **Reviews now recorded** (supersedes "not yet present" above), all in
+  `qa-work/v2331-learning-validation/`:
+  - independent QA `15-independent-qa.md`: **PASS WITH CONDITIONS**;
+  - data quality `16-data-quality-review.md`: **PASS WITH CONDITIONS**;
+  - Repository Guardian `17-repository-review.md` and re-review
+    `17a-repository-rereview.md`: **PASS WITH CONDITIONS — NOT COMMIT
+    READY** (owner gates only; no engineering blockers stated in 17a).
+- **Fix Round 1 closed** (per `14-test-first-evidence.md` "Fix Round 1" and
+  `17a`): DQ F1–F4 and F8; Guardian M1, L1 and L2 (L2 = QA-L3); QA-L1,
+  QA-L2, QA-L3. Note on DQ F1/F2 (`04-yahoo-status-semantics.md`
+  addendum): the three UNVERIFIED IDENTITY record ids were re-attributed
+  (counts unchanged, 38 / 318 / 3), and "identity takes precedence over an
+  explicit status" is a **learning-module overlay, not the canonical rule**.
+  It affects one store-2 record; without it Model A would be 39 EXPLICIT /
+  318 VERIFIED NO DESIGNATION / 2 UNVERIFIED IDENTITY.
+- **Implementer GREEN** (`logs/green/backend-fr1-v2331-v233-v232.log`,
+  `backend-fr1-full.log`, `frontend-fr1-unit-tsc.log`,
+  `playwright-fr1-matchup.log`): backend v2331+v233+v232 **514 passed,
+  1 skipped**; full backend **1612 passed, 1 skipped**; frontend unit
+  **286 pass + 1 todo**, `tsc` OK; matchup Playwright **112/112**.
+  **Independent QA re-verification of Fix Round 1 is pending** (`17a`
+  condition 4); these are implementer results only.
+- The published learning summary was not regenerated and the preview API
+  was not restarted in Fix Round 1 (`14`); prediction stores and `04a`/`14a`
+  hashes unchanged.
+- **Open owner decisions:** Guardian L3 (pinned production hashes in
+  `test_v2331_safety.py`); acceptance of the identity-over-explicit-status
+  overlay (DQ F2); whether QA's test files
+  (`backend/tests/test_v2331_qa_adversarial.py`,
+  `frontend/src/v2331.qa.test.mjs`) are included in the commit; commit
+  authorization (order unchanged: V2.3.1 → V2.3.2 → V2.3.3 → V2.3.3.1).
+- **Deferred — required before the next capture:** DQ F5 / F7 (Guardian
+  L5): record the canonical status class at capture (or make re-assessment
+  mandatory) and bump the capture schema version for the changed
+  `source_freshness` shape.
+- **Deferred — required before scoring real outcomes:** DQ F11: a
+  post-refresh per-game log-completeness check before any DNP inference,
+  using a fresh read-only extract in a new run directory (never overwrite
+  `runs/genuine-evaluation-1`).
+- Genuine result is unchanged: **0 GENUINE PREDICTIONS EVALUATED, 359
+  pending**. Champion is still Model A, no promotion.
+
+## Weekly Points Maximizer V2.3.1 — Roster Visibility and Lineup Reliability (2026-12-28)
+
+**Status: V2.3.1 IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED.** It is
+built on the uncommitted V2.3 worktree (HEAD `b3c8aa8`). *(Dated correction 2026-12-29: committed in the repository closeout
+commit; still not deployed.)* Evidence is local
+in `qa-work/weekly-points-maximizer-v231/` (not committed):
+- `02-http409-root-cause.md`: the root cause.
+- `04-il-holdover-analysis.md`: the IL analysis.
+- `06-implementation-report.md`: the implementation, including Fix Rounds 1
+  and 2.
+- Reviews: `10-independent-qa.md`, `11-data-quality-review.md` and
+  `12-guardian-review.md`.
+
+**Proven HTTP 409 root cause (stale settings).**
+- The persisted `league_settings.imported_at` (2026-12-27T03:34:55Z) passed
+  the 24-hour freshness policy.
+- `load_context` therefore set `positions_valid = False` and `slots = []`,
+  and the lineup and plan reads returned 409.
+- The saved slot configuration itself matches the verified 16-slot
+  contract.
+- **Change:** the 409 detail is now structured
+  (`backend/app/features/lineup/service.py`, `slot_configuration_error`).
+  It carries a `code` of `SLOT_SETTINGS_STALE`, `SLOT_SETTINGS_MISSING` or
+  `SLOT_SETTINGS_INVALID`, plus the field, the settings and roster states,
+  the timestamps and the freshness policy.
+- **Unchanged:** it is still HTTP 409, and the freshness gate and the
+  24-hour policy are the same. Stale settings never become a successful
+  lineup.
+
+**Roster fallback** (`frontend/src/matchupReliability.js`,
+`frontend/src/DailyMatchupCommandCenter.tsx`):
+- MY ROSTER is built from `GET /rosters`, independently of the lineup read.
+  A lineup or plan failure no longer hides the saved roster.
+- One notice, SAVED ROSTER AVAILABLE, offers RETRY LINEUP ANALYSIS and VIEW
+  TECHNICAL DETAILS. RETRY LINEUP ANALYSIS re-reads only lineup and plan.
+  RETRY SAVED ROSTER re-reads only `/rosters`.
+- The roster state follows the backend freshness verdict (LOADING →
+  CHECKING → STALE or AVAILABLE). A stale saved roster is labelled as a
+  dated snapshot, never as live data.
+- **Fix Round 2:**
+  - A 409 without a code reads "lineup analysis was blocked by the
+    backend" with a sanitized message; slot-settings wording is used only
+    for the three codes.
+  - ADVANCED → Upcoming schedule shows a pointer to the shared notice
+    instead of a duplicate plan alert.
+
+**IL holdover treatment:** this reuses the unchanged V2.2.1 backend
+classification. All three saved IL occupants stay visible under the 409.
+- Dillon Brooks and P.J. Washington (status O) are CURRENTLY IL ELIGIBLE.
+- Luka Dončić (status D; eligibility no longer lists IL) is a POSSIBLE IL
+  HOLDOVER and is not verified.
+- MANAGE IL STRATEGY preselects no drop, and nothing activates
+  automatically.
+
+**Potential moves on stale data:** the backend evaluated 0 pairs because the
+settings and roster are stale. The page shows "Potential moves cannot be
+evaluated from the saved evidence." with the backend's missing-evidence
+list. No cards are actionable. Evaluating on stale data would change the
+freshness gate, which is not approved.
+
+**Safety boundaries:** There were no Yahoo actions, no provider refresh, no database writes, no
+migration and no production change. Production container start times are
+unchanged: `api` 2026-12-27T09:43:22Z and `frontend` 09:43:23Z. All checks
+were GET-only, with 0 non-GET requests. No Yahoo transaction execution
+exists.
+
+**QA results:**
+- **Implementer, after Fix Round 2** (`08-frontend-validation.md`):
+  - Frontend unit tests: 242/242.
+  - `tsc`: exit 0.
+  - Build: OK.
+  - Matchup Playwright: 110.
+  - Waivers Playwright: 62.
+  - Backend: 999 passed (Fix Round 1 run; no backend change in Fix Round 2).
+  - Live preview: axe 0 violations; 0 non-GET requests.
+- **Independent QA** (`10`): PASS WITH CONDITIONS. Its re-check after Fix
+  Round 1 closed all defects.
+  - Checks: areas A–L 12/12; R231-01..28 28/28.
+  - Counts: unit 239/239, matchup Playwright 108/108, waivers Playwright
+    62/62, backend 999 passed.
+- **Data-quality review** (`11`): PASS WITH CONDITIONS. Its MINORs and NITs
+  were closed in Fix Round 1, as verified by the QA re-check.
+- **Repository Guardian** (`12`, reviewed after Fix Round 1): PASS WITH
+  CONDITIONS. MINOR-1, MINOR-2 and NIT-1 were fixed in Fix Round 2.
+- **Fix Round 2 re-checks (independent):**
+  - Guardian spot-check (`12`, "Fix Round 2 Spot-Check"): PASS.
+    MINOR-1, MINOR-2 and NIT-1 are closed, with no new findings. It re-ran
+    unit 242/242 and `tsc` 0.
+  - QA re-check (`10`, "Fix Round 2 re-check"): PASS WITH CONDITIONS,
+    0 defects. It re-ran unit 242/242 and synthetic 23/23 (S13 updated,
+    S18 added).
+  - QA conditions: the live success path is unverified, owner review,
+    commit by explicit paths only, and re-run `tsc`, build and the full
+    Playwright suites once before commit.
+
+**Limitations:**
+- The live lineup success path needs an authorized Yahoo league-settings
+  refresh. Until then, lineup success, move cards and potential moves are
+  verified only with synthetic fixtures.
+  *(Dated note 2026-12-29: an authorized Yahoo refresh ran on 2026-12-28
+  and the live lineup path was then exercised in
+  `qa-work/v231-fresh-yahoo-acceptance/`, where it exposed D-1; see
+  [Learning Engine and V2.3.1 Follow-ups](#learning-engine-and-v231-follow-ups-2026-12-29).)*
+- F3: the `/rosters` `roster_data_status` compares import order, not age.
+  It can report "available" for an old import, so the page does not rely
+  on it for freshness.
+- Games played is not in any API.
+- O-01 (V2.3 "Supported" rule) remains open.
+- Open low items: Guardian NIT-2 (an unreachable backend `else`) and NIT-3
+  (LOADING if the roster read never starts). The "D · UNKNOWN" status label
+  is pre-existing.
+
+**Preview:** http://192.168.0.85:5190/matchup (development preview; local
+operator tooling).
+
+**Next owner decision:** visual review, then commit approval (explicit
+paths only). Deployment needs separate authorization.
+
+## Weekly Points Maximizer V2.3 — Hybrid Dashboard Redesign (2026-12-27)
+
+**Status: IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED.** HEAD
+`b3c8aa8`; the V2.3 changes are uncommitted in the worktree. *(Dated correction 2026-12-29: committed in the repository closeout
+commit; still not deployed.)* Evidence is
+local in `qa-work/weekly-points-maximizer-v23/` (not committed).
+
+- **Presentation only.** Changed files:
+  - `frontend/src/DailyMatchupCommandCenter.tsx`;
+  - new `frontend/src/matchupDashboard.js` and `matchupDashboard.d.ts`
+    (pure display helpers);
+  - `frontend/src/styles.css` (selectors scoped under `.v23-page`);
+  - new `frontend/src/v23.test.mjs`; updated
+    `frontend/src/matchupView.test.mjs` and `frontend/tests/matchup.spec.ts`.
+
+  There is no backend diff and no scoring, ranking, gate, eligibility or
+  scenario-value change. `api.ts`, `matchupView.js`,
+  `transactionEligibility.js`, `loadControl.js` and the Waiver Center are
+  unchanged.
+- **Layout:** DASHBOARD summary cards → BEST MOVES (3 cards, then 5, then
+  VIEW ALL OPPORTUNITIES with the existing full table) → one MY ROSTER table
+  with expandable player details → INJURED LIST STRATEGY (MANAGE IL STRATEGY:
+  keep / activate / compare with a selected drop; no drop preselected) →
+  collapsed, lazily mounted ADVANCED ANALYSIS holding every pre-V2.3
+  capability. The default window is NEXT 7 DAYS; `?window=<id>` is honoured.
+- **Fail-closed display:** unknown values are never shown as zero (for
+  example "Not verified", "Unavailable", "FP difference not estimable").
+  Yahoo-check moves are never actionable and share one IL notice. Statuses
+  O / INJ / OUT / SUSP / NA never show a verified next game (Fix Round 1b).
+  PROTECTED players are never drops.
+- **Implementation:** `04-implementation-report.md`, including Fix Round 1
+  (QA D-01..D-05 and data-quality findings), Fix Round 1b and Fix Round 2
+  (Guardian MINORs: a single scenario notice and RETRY button; multi-day
+  DATA CONFIDENCE uses the plan's schedule completeness;
+  `matchupDashboard.js` added to the source scans; `aria-controls` only
+  when the missing-information list is open).
+- **Validation (after Fix Round 2):** frontend unit 211/211; `tsc` exit 0;
+  build OK; matchup Playwright 86 passed; waivers Playwright 62 passed; backend full suite 988 passed (unchanged; no backend
+  diff). Earlier QA re-check (after Fix Round 1b): axe 0 violations in the
+  states scanned; 0 non-GET requests.
+- **Reviews:** independent QA `08-independent-qa.md`: PASS WITH CONDITIONS
+  (D-01..D-05 closed in the re-check; 0 new defects). Data-quality review
+  `specialists/data-quality-review.md`: PASS after re-review. Repository
+  Guardian review `09-guardian-review.md`: PASS WITH CONDITIONS (owner
+  visual review; commit by explicit paths only); its MINORs were addressed
+  in Fix Round 2.
+
+**Known limitations and open decisions:**
+- Games played is not provided by the API; the page shows "Not reported",
+  never zero. A backend milestone is needed.
+- Live data has been stale since about 2026-12-28T03:35Z (24-hour
+  acquisition limit; the preview and production imports are both from about
+  2026-12-27T03:35Z). The page then fails closed to a Blocked state. Live
+  interactive checks need an authorized Yahoo refresh.
+- Owner decisions: O-01 (a move can show "Supported" without verified usable
+  starts, under an unchanged backend gate); low observations O-06..O-09.
+- Data-quality nits R1–R3 and n2–n6 remain open (non-blocking).
+- **Next step:** owner visual review before commit. Commit and deployment
+  each need separate authorization.
 
 ## Daily Matchup Command Center and Weekly Points Maximizer — V1 to V2.2.1 (2026-12-27)
 

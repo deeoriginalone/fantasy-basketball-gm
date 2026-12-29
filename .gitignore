@@ -37,3 +37,6 @@ frontend/dist/
 frontend/*.tsbuildinfo
 frontend/test-results/
 frontend/playwright-report/
+backups/
+# Local QA evidence, private dumps and screenshots (never committed)
+qa-work/

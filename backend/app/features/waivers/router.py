@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.features.waivers.matchup_refresh import OWNER_AND_BACKUP
 from app.core.database import get_session
 from app.features.leagues.models import Team
 from app.features.waivers.admission import heavy_read_slot, until_client_leaves
@@ -16,7 +17,7 @@ router = APIRouter(prefix="/api/v1/waivers", tags=["Waiver Center"])
 HEAVY_READ = [Depends(heavy_read_slot)]
 
 
-@router.post("/refresh", response_model=RefreshStatus, status_code=202)
+@router.post("/refresh", response_model=RefreshStatus, status_code=202, dependencies=OWNER_AND_BACKUP)
 async def start_refresh(
     body: RefreshRequest | None = None,
     session: AsyncSession = Depends(get_session),

@@ -1,6 +1,8 @@
 import { type ComponentType, type RefObject, createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "./api";
+import { accessModeOf, syntheticProvidersView, waiverAccessView, waiverRefreshBlockedText, WAIVER_REFRESH_FAILED_TEXT } from "./commandCenter.js";
+import type { AccessMode } from "./commandCenter.js";
 import type {
   AcquisitionContext,
   AvailabilityClass,
@@ -1980,6 +1982,10 @@ export interface WaiverRefreshController {
   start: (retryFailed?: boolean) => void;
   buttonRef: RefObject<HTMLButtonElement | null>;
   progressRef: RefObject<HTMLDivElement | null>;
+  /** Fix Round 1c: the shared synthetic-provider badge (GET /api/v1/matchup/refresh controls); null when not synthetic. */
+  syntheticText: string | null;
+  /** Personal-Use Access: one denied/not-configured line from the same GET (PERSONAL_PRIVATE only); disables the refresh. */
+  accessBlocked: string | null;
 }
 
 /** Reads refresh status (database-only), starts the one backend refresh, and polls while it runs. */
@@ -1992,8 +1998,28 @@ export function useWaiverRefresh(onReload: () => void): WaiverRefreshController 
   const focusProgress = useRef(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const progressRef = useRef<HTMLDivElement | null>(null);
+  const [syntheticText, setSyntheticText] = useState<string | null>(null);
+  const [accessBlocked, setAccessBlocked] = useState<string | null>(null);
+  const accessModeRef = useRef<AccessMode>("OWNER_SESSION");
   const job = status?.job ?? null;
   const running = Boolean(job?.active);
+
+  // Fix Round 1c (DQ N1): read-only GET of the matchup refresh controls, only to show the synthetic-provider badge.
+  // A failed read shows nothing (no badge, no error): the waiver refresh status below is unaffected.
+  useEffect(() => {
+    const controller = new AbortController();
+    api.getMatchupRefresh(controller.signal)
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        const controls = next?.controls ?? null;
+        setSyntheticText(syntheticProvidersView(controls).text);
+        // Personal-Use Access: a missing access_mode is OWNER_SESSION (nothing changes here).
+        accessModeRef.current = accessModeOf(null, controls);
+        setAccessBlocked(waiverAccessView(controls).blockedText);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -2037,7 +2063,7 @@ export function useWaiverRefresh(onReload: () => void): WaiverRefreshController 
     watched.current = null;
     setAnnouncement(job.state === "SUCCEEDED" ? "Waiver data refreshed and verified. The waiver board was reloaded."
       : job.state === "PARTIAL_FAILURE" ? "Refresh partially completed. Successful sources were saved; failed sources are listed."
-        : "Refresh failed. No data was changed.");
+        : WAIVER_REFRESH_FAILED_TEXT);
     if (job.board_reload_recommended) onReload();
     buttonRef.current?.focus();
   }, [job, onReload]);
@@ -2054,12 +2080,17 @@ export function useWaiverRefresh(onReload: () => void): WaiverRefreshController 
       })
       .catch((cause: unknown) => {
         focusProgress.current = false;
-        setFailure(toFailure(cause, "The refresh could not be started."));
+        const next = toFailure(cause, "The refresh could not be started.");
+        // V2.3.3.5A: an owner-authorization rejection points to the unlock control on /matchup (no second unlock form here).
+        // Fix Round 1 F6: a backup-gate 412 uses the same messages as /matchup (never a path).
+        const blockedText = waiverRefreshBlockedText(next.code, next.status, accessModeRef.current);
+        setFailure(blockedText ? { ...next, message: blockedText, retryable: false } : next);
+        if (blockedText) setAnnouncement(blockedText);
       })
       .finally(() => setRequesting(false));
   }, []);
 
-  return { status, failure, requesting, running, announcement, start, buttonRef, progressRef };
+  return { status, failure, requesting, running, announcement, start, buttonRef, progressRef, syntheticText, accessBlocked };
 }
 
 const STAGE_STATE_TEXT: Record<string, string> = {
@@ -2068,7 +2099,7 @@ const STAGE_STATE_TEXT: Record<string, string> = {
 };
 
 export function WaiverRefreshPanel({ refresh, onReload }: { refresh: WaiverRefreshController; onReload?: () => void }) {
-  const { status, failure, requesting, running, announcement, start, buttonRef, progressRef } = refresh;
+  const { status, failure, requesting, running, announcement, start, buttonRef, progressRef, syntheticText, accessBlocked } = refresh;
   const job = status?.job ?? null;
   const evidence = status?.evidence ?? [];
   const finished = job && !job.active ? job : null;
@@ -2086,7 +2117,7 @@ export function WaiverRefreshPanel({ refresh, onReload }: { refresh: WaiverRefre
   const summary = running
     ? `${done} of ${job?.stages.length ?? 0} steps finished${current ? ` · ${current.label}: running` : ""}.`
     : partial ? "Successful sources were saved. Failed sources kept their previous data and remain stale."
-      : failed ? job?.message ?? "The refresh failed. No data was changed."
+      : failed ? job?.message ?? WAIVER_REFRESH_FAILED_TEXT
         : status?.needs_refresh ? `Stale or missing: ${stale.map((item) => item.label).join(", ")}. Refresh to update rosters, availability and NBA data.`
           : status ? `All ${evidence.length} sources are current.`
             : failure ? "Saved-evidence freshness could not be read. Waiver analysis below still uses the saved data." : "Checking saved evidence…";
@@ -2111,12 +2142,15 @@ export function WaiverRefreshPanel({ refresh, onReload }: { refresh: WaiverRefre
     <div className="waiver-refresh-head">
       <h2 id="waiver-refresh-title">{title}</h2>
       <div className="waiver-refresh-actions">
-        {(partial || failed) && !busy && <button className="button button-primary" type="button" onClick={() => start(true)}>RETRY FAILED STAGE</button>}
+        {(partial || failed) && !busy && !accessBlocked && <button className="button button-primary" type="button" onClick={() => start(true)}>RETRY FAILED STAGE</button>}
         <button ref={buttonRef} type="button" className={`button ${tone === "current" || tone === "failed" ? "button-quiet" : "button-primary"}`}
-          disabled={busy} onClick={() => start(false)}>{busy ? "REFRESHING…" : "REFRESH WAIVER DATA"}</button>
+          disabled={busy || Boolean(accessBlocked)} aria-describedby={accessBlocked ? "waiver-access-blocked" : undefined}
+          onClick={() => start(false)}>{busy ? "REFRESHING…" : "REFRESH WAIVER DATA"}</button>
         {onReload && <button className="button button-quiet" type="button" onClick={onReload}>Reload persisted evidence</button>}
       </div>
     </div>
+    {syntheticText && <p className="waiver-synthetic-badge" data-testid="waiver-synthetic-badge" role="note"><strong>{syntheticText}</strong></p>}
+    {accessBlocked && <p id="waiver-access-blocked" className="waiver-access-blocked" data-testid="waiver-access-blocked" role="note">{accessBlocked}</p>}
     <p className="waiver-refresh-summary">{summary}</p>
     {failure && <p className="waiver-refresh-error" role="alert">{failure.message}{failure.requestId ? ` Request ID: ${failure.requestId}.` : ""}</p>}
     {(partial || failed) && <ul className="waiver-refresh-outcome">

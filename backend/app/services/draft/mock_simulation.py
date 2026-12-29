@@ -2,6 +2,8 @@ from dataclasses import dataclass
 import random
 from typing import Iterable
 
+from app.services.draft.utility import _slot_accepts as _shared_slot_accepts
+
 
 CORE_POSITIONS = {"PG", "SG", "SF", "PF", "C"}
 
@@ -17,14 +19,11 @@ class MockCandidate:
 
 
 def _canonical_positions(positions: Iterable[str]) -> set[str]:
+    """Literal position labels (core plus the G/F flex labels); a G/F label never grants a core slot."""
     normalized: set[str] = set()
     for position in positions:
         value = position.strip().upper()
-        if value == "G":
-            normalized.update(("PG", "SG"))
-        elif value == "F":
-            normalized.update(("SF", "PF"))
-        elif value in CORE_POSITIONS:
+        if value in CORE_POSITIONS or value in {"G", "F"}:
             normalized.add(value)
     return normalized
 
@@ -42,13 +41,8 @@ def _expand_slots(roster_positions: list[dict]) -> list[str]:
 
 
 def _slot_accepts(slot: str, positions: set[str]) -> bool:
-    if slot in {"BN", "UTIL", "UT"}:
-        return bool(positions)
-    if slot == "G":
-        return bool(positions & {"PG", "SG"})
-    if slot == "F":
-        return bool(positions & {"SF", "PF"})
-    return slot in positions
+    """Delegates to the one shared Yahoo slot rule (flex slots expand; player labels stay literal)."""
+    return _shared_slot_accepts(slot, positions)
 
 
 def _open_slots(roster_positions: list[dict], drafted_positions: list[set[str]]) -> list[str]:

@@ -53,7 +53,24 @@ export function coverageText(coverage: string): string;
 export type HorizonMode = "this_week" | "next_7_days" | "next_14_days";
 export type Protection = "UNDECIDED" | "PROTECTED" | "OPEN_TO_DROP";
 export type Protections = Record<string, Protection>;
-export interface StorageLike { getItem(key: string): string | null; setItem(key: string, value: string): void }
+export interface StorageLike { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem?(key: string): void }
+
+// ---- V2.3.3.4 owner roster-changed flag (browser-local) ----
+export interface RosterChangeFlag { flagged_at: string; roster_as_of: string | null }
+export function rosterChangeFlagKey(teamKey: string): string;
+export function readRosterChangeFlag(storage: StorageLike | null | undefined, teamKey: string): RosterChangeFlag | null;
+export function writeRosterChangeFlag(storage: StorageLike | null | undefined, teamKey: string, input?: { rosterAsOf?: string | null; now?: Date }): RosterChangeFlag;
+export function clearRosterChangeFlag(storage: StorageLike | null | undefined, teamKey: string): null;
+export function rosterChangeFlagState(input?: { flag?: RosterChangeFlag | null; rosterAsOf?: string | null; verdict?: string | null;
+  /** FIX1 F2: the backend verdict's as_of; must be parseable and >= rosterAsOf for a refresh clear. */
+  verdictAsOf?: string | null }):
+  { active: boolean; clearedByRefresh: boolean };
+export const ROSTER_CHANGED_STATUS: "BLOCKED: SAVED ROSTER CHANGED";
+export const FP_IMPACT_NOT_ESTIMABLE: "WEEKLY FP IMPACT NOT ESTIMABLE";
+export function estimableFpDelta(scenario: unknown): number | null;
+export const NO_MOVE_REASONS: Record<string, string | ((count: number) => string)>;
+export function lineupImpactGap(scenario: Partial<LineupScenarioResponse> | null | undefined):
+  { incompleteDates: string[]; estimateReasons: string[]; blocker: string; unblock: string } | null;
 
 export const HORIZONS: { mode: HorizonMode; label: string }[];
 export const BEST_MOVE_LIMIT: 5;
@@ -134,7 +151,8 @@ export interface RosterRow {
   player_name: string;
   positions: string;
   saved_slot: string | null;
-  recommended_slot: string;
+  // V2.3.1: null for a saved-roster row without a lineup read.
+  recommended_slot: string | null;
   change: SavedVsRecommendedRow["change"];
   historical_fp_g: number | null;
   historical_fp_g_state: string | null;
@@ -146,7 +164,7 @@ export interface RosterRow {
   next_game: string;
   drop_candidate: string;
   protection: Protection;
-  action_code: "REVIEW_DROP" | SavedVsRecommendedRow["change"];
+  action_code: "REVIEW_DROP" | "LINEUP_UNAVAILABLE" | SavedVsRecommendedRow["change"];
   action: string;
   status: string;
   schedule: string;
@@ -159,6 +177,9 @@ export interface RosterRow {
   schedule_explanation: ScheduleExplanation | null;
   il_status: string;
   days: (PlayerDayView & { label: string })[];
+  // V2.3.1: rows built from the saved Yahoo roster read only (no lineup assignment).
+  saved_only?: boolean;
+  team?: string | null;
 }
 export function rosterRows(input?: {
   lineup?: (Pick<LineupResponse, "recommended_starters" | "recommended_bench"> & Partial<Pick<LineupResponse, "fantasy_date" | "optimization_status" | "il_states">>) | null;
@@ -212,7 +233,7 @@ export function fpDifferenceText(scenario: Partial<LineupScenarioResponse> & { e
   { available: boolean; label: string | null; text: string; reasons: string[] };
 export function apiFailureText(error: unknown): string;
 export function boardCandidates(board: Pick<WaiverBoard, "candidates"> | null | undefined, limit?: number): WaiverCandidate[];
-export type OpportunityCategory = "A" | "H" | "B" | "C";
+export type OpportunityCategory = "A" | "U" | "H" | "B" | "C";
 export interface OpportunityRow {
   key: string;
   rank: string;
@@ -239,6 +260,7 @@ export interface OpportunityRow {
   next_check: string;
   eligibility?: EligibilityView;
 }
+export function rosterChangedUnblockText(accessMode?: string | null): string;
 export function opportunityRows(input?: {
   windowId: string;
   transactions?: TransactionAnalysis | null;
@@ -251,9 +273,14 @@ export function opportunityRows(input?: {
   /** r2 F1: planning mode chooses which pairs to read; a missing scenario does not demote it. Never rendered. */
   planning?: boolean;
   acquisition?: Pick<AcquisitionView, "actionable" | "blockReason"> | null;
+  /** V2.3.3.4: the owner reported Yahoo roster changes; every actionable supported pair is C. Never passed with planning. */
+  rosterChanged?: boolean;
+  /** Personal-Use Access: toolbar-reported access mode; only changes the STALE ROSTER unblock wording. */
+  accessMode?: string | null;
 }): OpportunityRow[];
-export type NoMoveCode = "YAHOO_CHECK_REQUIRED" | "API_FAILED" | "ENGINE_COULD_NOT_EVALUATE" | "NO_VERIFIED_AVAILABLE_PLAYERS" | "NONE_PASSED_ELIGIBILITY" | "NO_BENEFICIAL_MOVE";
-export function noMoveReason(input?: { rows?: OpportunityRow[]; transactions?: TransactionAnalysis | null; board?: WaiverBoard | null; failed?: boolean }):
+export type NoMoveCode = "NO_VERIFIED_LINEUP_GAIN" | "ROSTER_CHANGED" | "YAHOO_CHECK_REQUIRED" | "API_FAILED" | "ENGINE_COULD_NOT_EVALUATE" | "NO_VERIFIED_AVAILABLE_PLAYERS" | "NONE_PASSED_ELIGIBILITY" | "NO_BENEFICIAL_MOVE";
+export function noMoveReason(input?: { rows?: OpportunityRow[]; transactions?: TransactionAnalysis | null; board?: WaiverBoard | null; failed?: boolean;
+  rosterChanged?: boolean }):
   { code: NoMoveCode; header: string; text: string; backend: string | null } | null;
 export interface DropCandidate { player_id: number; player_name: string; source: string }
 export function dropCandidates(input?: { board?: WaiverBoard | null; transactions?: TransactionAnalysis | null; protections?: Protections;
@@ -280,7 +307,7 @@ export function scenarioMatchesDate(scenario: { window_start?: string | null } |
 export function cardActionability(input?: { row?: Pick<OpportunityRow, "category" | "status" | "blocker"> | null;
   baseGate?: { actionable: boolean; reason: string | null } | null; daily?: boolean }): { actionable: boolean; reason: string | null };
 export function compareRowBlocker(input?: { action?: string | null; gate?: { open: boolean; reason: string | null } | null; daily?: boolean;
-  protectedDrop?: boolean; eligibility?: TransactionEligibility | null }): { status: string; blocker: string } | null;
+  protectedDrop?: boolean; eligibility?: TransactionEligibility | null; rosterChanged?: boolean }): { status: string; blocker: string } | null;
 
 // ---- V2.2 IL holdover strategy / shared transaction eligibility ----
 export const HYPOTHETICAL_STATUS: "HYPOTHETICAL - YAHOO CHECK REQUIRED";

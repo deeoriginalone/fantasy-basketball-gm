@@ -105,7 +105,35 @@ historical, stat-based evidence behind it, never a projection.
 
 ## Immediate
 
-**Latest (2026-12-27):** the Daily Matchup Command Center / Weekly Points
+**Latest (2026-12-29, repository closeout):** V2.3 through V2.3.3.5A
+(including the refresh controls, the backup gate, synthetic preview
+providers and personal-use access) is **implemented and validated locally
+(DONE)** and committed and pushed to `main` in the closeout commit (hash in
+`git log` and `qa-work/v2335a-repository-closeout/05-commit-and-push.md`).
+**Production deployment: NOT DONE. Production refresh: NOT enabled. Live
+Yahoo/NBA refresh through the new controls: NOT VERIFIED.** The prioritized
+production path is in
+[Production Activation Path After the V2.3.3.5A Closeout](#production-activation-path-after-the-v2335a-closeout-2026-12-29).
+
+**Earlier (2026-12-29, Phase K):** V2.3.1 follow-ups (fresh-Yahoo
+acceptance, D-1/D-2/D-3 corrections, R-1 tie-break) and the offline
+learning engine (V2.3.2, V2.3.3, V2.3.3.1) were implemented locally and
+pending owner review; they are now committed in the closeout commit (not
+deployed). Champion Model A is kept; 0 genuine predictions evaluated when
+recorded. See
+[the learning-engine section below](#learning-engine-and-v231-follow-ups-2026-12-29).
+
+**Earlier (2026-12-28):** Weekly Points Maximizer V2.3.1 Roster Visibility
+and Lineup Reliability was implemented locally; it is now committed in the
+2026-12-29 closeout commit (**not deployed**); see
+[the V2.3.1 section below](#weekly-points-maximizer-v231--roster-visibility-and-lineup-reliability-2026-12-28).
+
+**Earlier (2026-12-27):** Weekly Points Maximizer V2.3 Hybrid Dashboard
+Redesign was implemented locally; it is now committed in the 2026-12-29
+closeout commit (**not deployed**); see
+[the V2.3 section below](#weekly-points-maximizer-v23--hybrid-dashboard-redesign-2026-12-27).
+
+**Earlier (2026-12-27):** the Daily Matchup Command Center / Weekly Points
 Maximizer V1 to V2.2.1 is delivered locally and committed to `main` (not
 deployed). Its open items and the deployment gate are in
 [the closeout section below](#daily-matchup-command-center-and-weekly-points-maximizer--v1-to-v221-closeout-2026-12-27).
@@ -706,6 +734,235 @@ Slice 3 next action B (Slice 4) has been carried out locally.
 
 Do not deploy, refresh providers, start OAuth or execute a transaction as part
 of these steps. See the [dated session](../sessions/2026-12-27.md).
+
+## Production Activation Path After the V2.3.3.5A Closeout (2026-12-29)
+
+Details, evidence and the network, backup and rollback plans are in
+[current state](current-state.md#v2332-to-v2335a-and-repository-closeout-2026-12-29).
+
+**DONE:**
+
+- Local development of V2.3 through V2.3.3.5A:
+  - the refresh controls (REFRESH EVERYTHING, YAHOO and NBA, plus
+    RECALCULATE);
+  - the backup gate and `scripts/refresh-backup-readiness.sh`;
+  - owner-session and personal-use access;
+  - synthetic preview providers;
+  - the draft-sync access guard;
+  - the roster-integrity and Best Moves corrections;
+  - the offline learning-evaluation workflow.
+- Local validation and independent reviews of all of the above.
+- Canonical documentation.
+- The closeout commit and push to `main` (hash in `git log` and
+  `qa-work/v2335a-repository-closeout/05-commit-and-push.md`).
+
+None of these remain future development work.
+
+**NOT DONE / NOT VERIFIED:**
+
+- production deployment;
+- production access-mode and environment configuration;
+- a production backup manifest;
+- enabling refresh in production;
+- any live Yahoo or NBA refresh through the new controls;
+- active Yahoo draft sync under the new guard.
+
+**Prioritized next steps.** Each needs its own owner authorization.
+Preparing deployment is not deploying.
+
+1. **Confirm router exposure.** In the router admin page, confirm there
+   is no port-forward and no UPnP mapping for 18002 or 5190. Until then
+   production refresh stays disabled.
+2. **Confirm the desktop DHCP reservation**, so the allowlisted LAN
+   address cannot move to another device.
+3. **Finalize the production proxy addresses.**
+   - Verify the nginx and Caddy peer addresses and the hop count (2)
+     against the live topology.
+   - Trust /32 peers only, never the Docker subnet (Guardian N1).
+   - Decide whether to pin static addresses. That requires recreating the
+     network, with a brief outage.
+4. **Prepare the production Compose and environment changes** as a
+   reviewed diff, not applied:
+   - `FBGM_ACCESS_MODE`, `FBGM_PRIVATE_CLIENT_CIDRS`,
+     `FBGM_TRUSTED_PROXY_CIDRS`, `FBGM_TRUSTED_PROXY_HOPS` and
+     `FBGM_OWNER_ORIGIN`;
+   - `REFRESH_BACKUP_MANIFEST_PATH`, `REFRESH_BACKUP_MAX_AGE_HOURS` and a
+     read-only backup directory mount;
+   - `MATCHUP_REFRESH_ENABLED=false` at first;
+   - no synthetic or insecure-preview flags.
+5. **Verify production backup readiness.** Run
+   `scripts/refresh-backup-readiness.sh` against production, as
+   separately authorized, and confirm the manifest is READY.
+6. **Obtain deployment authorization**, including tagging rollback images
+   first.
+7. **Deploy the validated application.** Rebuild and recreate only the
+   approved services; no migration is involved.
+8. **Perform GET-only production acceptance.**
+   - `/api/health`;
+   - `GET /api/v1/matchup/refresh` controls: the access mode, the backup
+     state and `synthetic_providers=false`;
+   - `/matchup` and `/waivers` render through Caddy;
+   - a denied device sees the denied line.
+9. **Separately authorize the first Yahoo refresh** (REFRESH YAHOO only).
+10. **Verify Yahoo roster reconciliation.** Compare the refreshed roster,
+    slots, statuses and adds with Yahoo, and clear the roster-changed flag
+    only by owner confirmation.
+11. **Separately authorize the NBA refresh** (REFRESH NBA).
+12. **Verify the refreshed recommendations**: lineup, Best Moves, IL and
+    weekly opportunities on fresh data, before relying on REFRESH
+    EVERYTHING.
+
+**Remaining model and source evidence gaps** (separate from deployment;
+unchanged by this closeout):
+
+| ID | Gap |
+|---|---|
+| L-NBA | Genuine pregame predictions are still unevaluated. Scoring needs Final games plus an authorized NBA refresh, and must follow the FR1-SCORING rule |
+| L-PERSIST / L-SCHED | Production learning persistence (migration 0007+) and any scheduler are **not authorized** |
+| L-DECISION / L-SNAPSHOT / L-INPUTS / L-DRIFT | Decision history, recommendation snapshots, store-2 inputs and the Model A drift watch (tables below) |
+| CAPTURE-3 | The `v2332-pregame-capture-3` schema is ready in code but has not been run; no capture is authorized |
+| DQ items | V231-DQ (DQ-3 is the higher priority) and V232-CARRIED (tables below) |
+| V23-GP | Games played is not in any API |
+| Yahoo timing / IL history | Transaction timing, game-time locks and waiver-claim processing are unverified; there is no append-only roster history (V1–V2.2.1 table below) |
+| Evidence roadmap | Slices 2–6 in [Remaining Evidence Roadmap](#remaining-evidence-roadmap) (Yahoo identity is still BLOCKED) |
+| Residual risks | From `qa-work/v2335a-refresh-activation/04-release-readiness.md`: R2 a copied cookie stays valid until the secret is rotated; R3 the per-process login rate limit; R4 the cookie is not isolated by port; R6 in-process idempotency (latest job only); R7 Yahoo client transport retries; R8 the backup script refuses production by container name only; R9 the stale-roster flag is per browser; R10 the pre-existing `learning-summary.json` checksum mismatch. R1 is resolved by the draft-sync guard; R5 by ignoring `qa-work/` |
+
+## Learning Engine and V2.3.1 Follow-ups (2026-12-29)
+
+Status: **IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED, PENDING OWNER
+REVIEW** (HEAD `b3c8aa8`, nothing staged). Details and evidence paths are in
+[current state](current-state.md#learning-engine-and-v231-follow-ups-2026-12-29).
+Current champion: **Model A `waiver-season-blend-phase8`, no promotion.**
+
+*Dated update (2026-12-29): now committed and pushed in the repository
+closeout commit on `main`; still **not deployed**.*
+
+Gate order (each step needs its own owner authorization):
+1. **Owner visual reviews** (**next owner decision**) at
+   http://192.168.0.85:5190/matchup and /waivers: V2.3.1 with D-1/D-2/D-3,
+   MINOR-1 open-slot wording and R-1; V2.3.2 MODEL PERFORMANCE; V2.3.3
+   learning section; V2.3.3.1 genuine counts and compact BEST MOVES
+   wording. Accept or reject KEEP CHAMPION.
+2. V2.3.3.1 independent QA, data-quality and Repository Guardian reviews
+   (owner prompt §18–§20) and its final report; not yet recorded in
+   `qa-work/v2331-learning-validation/`.
+3. One NBA refresh after the Dec 28–29 games are Final, then re-run
+   `python -m app.learning.v2331_cli evaluate --store-id
+   v233-pregame-store-2 …` to score the 359 genuine predictions (store-2
+   sha256 `b3d77198…`; fail closed, no fallback).
+4. Commits in order **V2.3.1 → V2.3.2 → V2.3.3 → V2.3.3.1** (V2.3.1 carries
+   the uncommitted V2.3 tree), explicit paths only, never `qa-work/`.
+5. Deployment, separately authorized.
+
+*Dated update (2026-12-29 repository closeout): the owner-review and commit
+gates above are superseded by the owner-authorized closeout commit (DONE).
+Deployment remains NOT DONE and follows the
+[production activation path](#production-activation-path-after-the-v2335a-closeout-2026-12-29).
+Open items in the table below that are not about committing stay open.*
+
+| ID | Open item |
+|---|---|
+| L-NBA | 359 GENUINE PREGAME predictions pending; **0 evaluated**. Needs an authorized NBA refresh (`qa-work/v2331-learning-validation/07-genuine-evaluation.md`) |
+| L-REVIEW | V2.3.3.1 §18–§20 reviews and final report not yet recorded |
+| L-PERSIST | Production persistence (migration 0007+, postgres-guardian + recovery-guardian) — **not authorized** |
+| L-SCHED | Any learning scheduler — **not authorized**; learning runs only via explicit offline CLIs |
+| L-DECISION | Decision history is a prototype only; no historical rosters, lineups, IL, transactions or waiver pools; DECISION LEARNING NOT YET VERIFIABLE (`qa-work/v233-learning-from-mistakes/10`, `11`) |
+| L-SNAPSHOT | Recommendations are not frozen; original snapshots NOT REPRODUCIBLE (`v233 …/12`) |
+| L-INPUTS | Store-2 lacks recent-form inputs and Model A minutes forecasts (`v2331 …/08`, `09`); 3 records UNVERIFIED IDENTITY (`04`) |
+| L-DRIFT | Model A W8 under-prediction bias +0.62 FP/game is a watch item (`v232 …/13`) |
+| V231-DQ | DQ-1 (final-game filter), DQ-2 (0.0 with `value_complete=true`), DQ-3 (schedules from old-team rows; higher priority) — follow-ups (`v231-fresh-yahoo-acceptance/14-guardian-review.md`) |
+| V231-MINOR1 | Owner acceptance of the open-slot wording extension (`v231-defect-correction/10-final-report.md`) |
+| V231-TOKEN | Owner acknowledgment of the 2026-12-28 refresh-token grant (Guardian INFO-a1/C3) |
+| V231-R1-INFO | Future plan days use today's saved Yahoo slots for tie labels (INFO-2) |
+| V232-CARRIED | F5–F8, F10 low data-quality items (`v232 …/19`) |
+
+### Fix Round 1 addendum (2026-12-29)
+
+*Append-only; the gate order and table above are kept as recorded. This
+addendum updates them.* Details:
+[current state](current-state.md#fix-round-1-addendum-2026-12-29).
+
+- **L-REVIEW is resolved as a recording gap:** QA `15` PASS WITH CONDITIONS,
+  DQ `16` PASS WITH CONDITIONS, Guardian `17` / `17a` PASS WITH CONDITIONS,
+  NOT COMMIT READY (owner gates). Gate 2 above is replaced by gate 2a below.
+- Fix Round 1 closed DQ F1–F4, F8; Guardian M1, L1, L2; QA-L1–L3.
+  Implementer GREEN: backend v2331+v233+v232 514 passed / 1 skipped; full
+  backend 1612 passed / 1 skipped; frontend 286 + 1 todo, `tsc` OK;
+  matchup Playwright 112/112.
+
+| ID | Open item |
+|---|---|
+| FR1-QA | **Gate 2a:** independent QA re-verification of Fix Round 1 — **pending** (implementer results only so far) |
+| FR1-L3 | Owner decision: Guardian L3, pinned production hashes in `test_v2331_safety.py` |
+| FR1-F2 | Owner decision: accept or reject the learning-module identity-over-explicit-status overlay (DQ F2; affects 1 store-2 record) |
+| FR1-QAFILES | Owner decision: include QA's `test_v2331_qa_adversarial.py` and `v2331.qa.test.mjs` in the commit |
+| FR1-COMMIT | **DONE (2026-12-29):** superseded by the single owner-authorized repository closeout commit (was: owner commit authorization, order V2.3.1 → V2.3.2 → V2.3.3 → V2.3.3.1) |
+| FR1-CAPTURE | **Before the next capture:** DQ F5 / F7 (Guardian L5) — record the status class at capture and bump the capture schema version |
+| FR1-SCORING | **Before scoring real outcomes (after L-NBA):** DQ F11 — per-game log-completeness check before any DNP inference; new run directory, never overwrite `runs/genuine-evaluation-1` |
+
+## Weekly Points Maximizer V2.3.1 — Roster Visibility and Lineup Reliability (2026-12-28)
+
+Status: **V2.3.1 IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED**. It is
+built on the uncommitted V2.3 tree (HEAD `b3c8aa8`). Details are in
+[current state](current-state.md#weekly-points-maximizer-v231--roster-visibility-and-lineup-reliability-2026-12-28).
+
+*Dated update (2026-12-29): now committed and pushed in the repository
+closeout commit on `main`; still **not deployed**.*
+
+Gate order:
+1. Owner visual review at http://192.168.0.85:5190/matchup (**next owner
+   decision**).
+2. Commit approval. V2.3 and V2.3.1 are both uncommitted, so the commit
+   must use explicit paths only.
+3. Deployment, with separate owner authorization.
+
+*Dated update (2026-12-29 repository closeout): the owner-review and commit
+gates above are superseded by the owner-authorized closeout commit (DONE).
+Deployment remains NOT DONE and follows the
+[production activation path](#production-activation-path-after-the-v2335a-closeout-2026-12-29).
+Open items in the table below that are not about committing stay open.*
+
+| ID | Open item |
+|---|---|
+| V231-LIVE | The live lineup success path is not observed. It needs an authorized Yahoo league-settings refresh, then a re-run of the QA live spec. *Dated note 2026-12-29: the refresh ran 2026-12-28 and the live path was exercised (`qa-work/v231-fresh-yahoo-acceptance/07`, `11`), exposing D-1, since corrected locally; owner visual review pending* |
+| V231-F3 | `/rosters` `roster_data_status` compares import order, not age (the page does not rely on it for freshness) |
+| V231-GATE | Evaluating potential moves on stale settings or roster would change the freshness gate. Not approved; the real fix is an authorized Yahoo import |
+| V231-NITS | Guardian NIT-2 (an unreachable backend `else`) and NIT-3 (LOADING if the roster read never starts); "D · UNKNOWN" status label (pre-existing) |
+| V231-FR2 | **CLOSED (2026-12-28):** Fix Round 2 was independently re-checked. Guardian spot-check: PASS. QA: PASS WITH CONDITIONS, 0 defects (unit 242/242, synthetic 23/23). A final full frontend suite run before commit is still a QA condition |
+
+Games played (V23-GP) and O-01 remain open in the V2.3 table below.
+
+## Weekly Points Maximizer V2.3 — Hybrid Dashboard Redesign (2026-12-27)
+
+Status: **IMPLEMENTED LOCALLY, NOT COMMITTED, NOT DEPLOYED** (HEAD
+`b3c8aa8`). This is presentation-only frontend work. Details are in
+[current state](current-state.md#weekly-points-maximizer-v23--hybrid-dashboard-redesign-2026-12-27).
+
+*Dated update (2026-12-29): now committed and pushed in the repository
+closeout commit on `main`; still **not deployed**.*
+
+Gate order:
+1. Owner visual review of the development preview and the QA screenshots
+   (**next step**).
+2. Repository Guardian review: **done**,
+   `qa-work/weekly-points-maximizer-v23/09-guardian-review.md`, PASS WITH
+   CONDITIONS; its MINORs were addressed in Fix Round 2.
+3. Commit, after owner approval, by explicit paths only.
+4. Deployment, with separate owner authorization.
+
+*Dated update (2026-12-29 repository closeout): the owner-review and commit
+gates above are superseded by the owner-authorized closeout commit (DONE).
+Deployment remains NOT DONE and follows the
+[production activation path](#production-activation-path-after-the-v2335a-closeout-2026-12-29).
+Open items in the table below that are not about committing stay open.*
+
+| ID | Open item |
+|---|---|
+| V23-GP | Games played is not in the API; it needs a backend milestone (the page shows "Not reported") |
+| V23-STALE | Live data has been stale since about 2026-12-28T03:35Z (preview and production imports both from about 2026-12-27T03:35Z; the page fails closed to Blocked). Live interactive checks need an authorized Yahoo refresh |
+| O-01 | Owner decision: a move can show "Supported" while usable starts are not verified (backend gate unchanged). *Dated update 2026-12-29: addressed on `/matchup` by V2.3.3.4 (D1) — such moves read "Model Supported — Lineup Impact Unverified" and are never actionable; the backend gate is still unchanged* |
+| O-06..O-09 | Low observations: acquisition line briefly NOT VERIFIED while loading (same as D-V221-01); roster height on TODAY; VIEW ALL status column word-break; a 409 lineup failure not named in VIEW MISSING INFORMATION |
+| DQ R1–R3, n2–n6 | Non-blocking data-quality nits (for example, the next game shown is the first listed game rather than the first verified one) |
 
 ## Daily Matchup Command Center and Weekly Points Maximizer — V1 to V2.2.1 closeout (2026-12-27)
 

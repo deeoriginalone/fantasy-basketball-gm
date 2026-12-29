@@ -355,6 +355,68 @@ export function writeProtection(storage, teamKey, protections, playerId, value) 
   return next;
 }
 
+// --- V2.3.3.4 owner roster-changed flag (local browser preference only; never sent anywhere) ---
+export function rosterChangeFlagKey(teamKey) {
+  return `fbgm.weeklyMaximizer.rosterChanged.v1:${teamKey}`;
+}
+
+const parseTime = (value) => {
+  if (typeof value !== "string" || !value) return null;
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? null : time;
+};
+
+/** The stored flag { flagged_at, roster_as_of } for this team, or null (missing, bad JSON or a storage error). */
+export function readRosterChangeFlag(storage, teamKey) {
+  try {
+    const raw = storage?.getItem(rosterChangeFlagKey(teamKey));
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parseTime(parsed.flagged_at) === null) return null;
+    return { flagged_at: parsed.flagged_at, roster_as_of: typeof parsed.roster_as_of === "string" && parsed.roster_as_of ? parsed.roster_as_of : null };
+  } catch {
+    return null;
+  }
+}
+
+/** Sets the flag now for the saved import it describes; returns the flag even when storage fails (applies to this view). */
+export function writeRosterChangeFlag(storage, teamKey, { rosterAsOf = null, now = new Date() } = {}) {
+  const flag = { flagged_at: now.toISOString(), roster_as_of: typeof rosterAsOf === "string" && rosterAsOf ? rosterAsOf : null };
+  try {
+    storage?.setItem(rosterChangeFlagKey(teamKey), JSON.stringify(flag));
+  } catch {
+    // Private mode or a full quota: the flag still applies for this page view.
+  }
+  return flag;
+}
+
+/** Removes the flag. Called only on the owner's explicit reconciliation confirmation (V2.3.3.5A). Always returns null. */
+export function clearRosterChangeFlag(storage, teamKey) {
+  try {
+    if (typeof storage?.removeItem === "function") storage.removeItem(rosterChangeFlagKey(teamKey));
+    else storage?.setItem(rosterChangeFlagKey(teamKey), "");
+  } catch {
+    // Storage unavailable: the flag is cleared for this page view.
+  }
+  return null;
+}
+
+/**
+ * Whether a verified newer import exists for the owner flag. Elapsed time never matters. `clearedByRefresh` is true when a
+ * saved import strictly newer than the one flagged (flag.roster_as_of; flagged_at when the flag had no import) has a backend
+ * roster verdict "available" for that import. Since V2.3.3.5A this only PROMPTS the owner: the caller keeps the flag active
+ * (staleRosterFlagView) and only the owner's explicit confirmation clears it (clearRosterChangeFlag).
+ */
+export function rosterChangeFlagState({ flag = null, rosterAsOf = null, verdict = null, verdictAsOf = null } = {}) {
+  if (!flag) return { active: false, clearedByRefresh: false };
+  const baseline = parseTime(flag.roster_as_of) ?? parseTime(flag.flagged_at);
+  const current = parseTime(rosterAsOf);
+  // FIX1 F2 (G34-L1): the "available" verdict must refer to the same-or-newer import; a missing/unparsable as_of never clears.
+  const verdictTime = parseTime(verdictAsOf);
+  const cleared = baseline !== null && current !== null && current > baseline && verdict === "available"
+    && verdictTime !== null && verdictTime >= current;
+  return { active: !cleared, clearedByRefresh: cleared };
+}
+
 // --- Acquisitions ---
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -482,10 +544,31 @@ export function usableStartsView(scenario) {
 }
 
 /** Points only from the backend historical-rate estimate when AVAILABLE; otherwise NOT YET ESTIMABLE with its reasons. */
+export const FP_IMPACT_NOT_ESTIMABLE = "WEEKLY FP IMPACT NOT ESTIMABLE";
+
+/**
+ * V2.3.3.4 FIX1 (QA-L1): the only condition under which a numeric weekly FP difference may be shown — lineup totals
+ * COMPLETE and the historical-rate estimate AVAILABLE with a finite delta. Returns that delta, otherwise null.
+ */
+export function estimableFpDelta(scenario) {
+  const estimate = scenario?.historical_rate_estimate;
+  if (!scenario || scenario.error || scenario.totals?.state !== "COMPLETE") return null;
+  if (estimate?.state !== "AVAILABLE" || typeof estimate.delta !== "number" || !Number.isFinite(estimate.delta)) return null;
+  return estimate.delta;
+}
+/** True when lineup totals exist but are not COMPLETE: the weekly FP impact is then never estimable. */
+const totalsNotComplete = (scenario) => Boolean(scenario && !scenario.error && scenario.totals && scenario.totals.state !== "COMPLETE");
+
 export function pointsView(scenario) {
   const estimate = scenario?.historical_rate_estimate;
-  if (!estimate || scenario?.error || estimate.state !== "AVAILABLE" || typeof estimate.delta !== "number") {
-    return { available: false, label: null, text: "POINTS GAIN NOT YET ESTIMABLE", reasons: estimate?.reasons ?? [] };
+  if (estimableFpDelta(scenario) === null) {
+    const reasons = Array.isArray(estimate?.reasons) ? estimate.reasons : [];
+    if (totalsNotComplete(scenario)) {
+      const dates = Array.isArray(scenario.totals.incomplete_dates) ? scenario.totals.incomplete_dates.filter((d) => typeof d === "string") : [];
+      const why = `Lineup scenario totals are not COMPLETE${dates.length ? ` (unverified: ${dates.map(formatFantasyDate).join(", ")})` : ""}, so no weekly FP impact is shown.`;
+      return { available: false, label: null, text: FP_IMPACT_NOT_ESTIMABLE, reasons: reasons.includes(why) ? reasons : [why, ...reasons] };
+    }
+    return { available: false, label: null, text: "POINTS GAIN NOT YET ESTIMABLE", reasons };
   }
   return { available: true, label: estimate.label ?? "HISTORICAL-RATE SCENARIO ESTIMATE",
     text: `${signed(estimate.delta, 1)} Yahoo FP over the window — ${POINTS_BASIS}; not a projection`, reasons: [] };
@@ -829,7 +912,7 @@ export function ilBlockerCards(capacity) {
 /** Historical-rate FP difference only when the backend estimate is AVAILABLE; otherwise NOT ESTIMABLE, never a number. */
 export function fpDifferenceText(scenario) {
   const estimate = scenario?.historical_rate_estimate;
-  if (!estimate || scenario?.error || estimate.state !== "AVAILABLE" || typeof estimate.delta !== "number" || !Number.isFinite(estimate.delta)) {
+  if (estimableFpDelta(scenario) === null) {
     return { available: false, label: null, text: "NOT ESTIMABLE", reasons: Array.isArray(estimate?.reasons) ? estimate.reasons : [] };
   }
   return { available: true, label: "HISTORICAL-RATE SCENARIO ESTIMATE", text: `${signed(estimate.delta, 1)} Yahoo FP`, reasons: [] };
@@ -889,13 +972,40 @@ export function boardCandidates(board, limit = BOARD_CANDIDATE_LIMIT) {
 }
 
 /**
- * One table: A (actionable: transaction-analysis supported pairs passing every gate), B (watch / potential targets /
+ * V2.3.3.4 (V2334-D1): a read lineup scenario verifies a positive weekly lineup impact only when its totals are COMPLETE
+ * and its historical-rate estimate is AVAILABLE with a numeric delta > 0. Otherwise returns why the impact is unverified
+ * (incomplete dates and/or estimate reasons). Display gate only; no backend number is changed.
+ */
+export function lineupImpactGap(scenario) {
+  const totals = scenario?.totals ?? null;
+  const estimate = scenario?.historical_rate_estimate ?? null;
+  const complete = totals?.state === "COMPLETE";
+  const positive = estimate?.state === "AVAILABLE" && typeof estimate.delta === "number" && Number.isFinite(estimate.delta) && estimate.delta > 0;
+  if (complete && positive) return null;
+  const incompleteDates = (Array.isArray(totals?.incomplete_dates) ? totals.incomplete_dates : []).filter((date) => typeof date === "string");
+  const dateText = incompleteDates.map(formatFantasyDate).join(", ");
+  const estimateReasons = (Array.isArray(estimate?.reasons) ? estimate.reasons : []).filter((item) => typeof item === "string" && item);
+  const parts = [];
+  if (!totals) parts.push("the lineup scenario reported no window totals");
+  else if (!complete) parts.push(`the lineup scenario is INCOMPLETE${dateText ? ` for ${dateText}` : ""} (schedule, status or identity evidence unknown on ${incompleteDates.length === 1 ? "that date" : "those dates"})`);
+  if (!positive) parts.push(`the weekly FP impact is not estimable${estimateReasons.length ? `: ${estimateReasons.join(" ")}` : ""}`);
+  return {
+    incompleteDates,
+    estimateReasons,
+    blocker: `LINEUP IMPACT UNVERIFIED — ${parts.join("; ")}`.replace(/[.\s]*$/, "."),
+    unblock: `A complete lineup scenario for every date in this window (for example after the schedule import covers ${dateText || "every date in this window"}).`,
+  };
+}
+
+/**
+ * One table: A (actionable: transaction-analysis supported pairs passing every gate with a verified positive lineup
+ * impact), U (model-supported pairs whose lineup impact is unverified), H (Yahoo check), B (watch / potential targets /
  * daily-demoted pairs) and C (hard-blocked pairs). Backend order inside each category; C never outranks A.
  */
 export function opportunityRows({ windowId, transactions = null, board = null, replacements = [], scenarios = {}, protections = {}, acquisition = null,
-  scenarioDate = null, planning = false } = {}) {
+  scenarioDate = null, planning = false, rosterChanged = false, accessMode = null } = {}) {
   const daily = DAILY_WINDOWS.has(windowId);
-  const out = { A: [], H: [], B: [], C: [] };
+  const out = { A: [], U: [], H: [], B: [], C: [] };
   const txEligibility = eligibilityView(transactions);
   const seen = new Set();
   const seenAdds = new Set();
@@ -938,7 +1048,9 @@ export function opportunityRows({ windowId, transactions = null, board = null, r
     const conflict = scenarioConflict(move, verified ? entry.data : (entry?.error ? { error: entry.error } : null));
     const overall = modelDecisionOf(transactions) ?? "unknown";
     let hard = null;
-    if (!txGate.open) hard = { status: "BLOCKED: ROSTER LEGALITY", blocker: txGate.reason, detail: txGate.detail, unblock: txGate.unblock };
+    if (rosterChanged) {
+      hard = { status: ROSTER_CHANGED_STATUS, blocker: ROSTER_CHANGED_BLOCKER, unblock: rosterChangedUnblockText(accessMode) };
+    } else if (!txGate.open) hard = { status: "BLOCKED: ROSTER LEGALITY", blocker: txGate.reason, detail: txGate.detail, unblock: txGate.unblock };
     else if (protectionFor(protections, move.drop_player?.player_id) === "PROTECTED") {
       hard = { status: "BLOCKED: PROTECTED DROP", blocker: `You marked ${base.drop_name} PROTECTED.`, unblock: `Change ${base.drop_name}'s protection to UNDECIDED or OPEN TO DROP.` };
     } else if (!acquisition?.actionable) {
@@ -965,7 +1077,13 @@ export function opportunityRows({ windowId, transactions = null, board = null, r
         blocker: entry?.data ? `LINEUP CHECK NOT VERIFIED — the lineup scenario is for ${entry.data.window_start ?? "an unknown date"}, not ${scenarioDate}.`
           : "LINEUP CHECK NOT VERIFIED — the lineup scenario for this pair is pending or was not read.",
         unblock: "The lineup scenario for this pair and window loads (or RETRY LINEUP SCENARIO)." });
-    } else push("A", { ...base, status: `ACTIONABLE — ${move.decision}`, blocker: conflict ? conflict.text : "None", unblock: "—" });
+    } else {
+      // V2.3.3.4 (V2334-D1): a read scenario must verify a positive lineup impact; otherwise the pair is conditional analysis (U).
+      const gap = verified ? lineupImpactGap(entry.data) : null;
+      if (gap) {
+        push("U", { ...base, status: `MODEL SUPPORTED — LINEUP IMPACT UNVERIFIED (backend ${move.decision})`, blocker: gap.blocker, unblock: gap.unblock });
+      } else push("A", { ...base, status: `ACTIONABLE — ${move.decision}`, blocker: conflict ? conflict.text : "None", unblock: "—" });
+    }
   }
 
   for (const move of Array.isArray(transactions?.watch_transactions) ? transactions.watch_transactions : []) {
@@ -1035,11 +1153,21 @@ export function opportunityRows({ windowId, transactions = null, board = null, r
   for (const row of boardRows) push("B", row);
   for (const row of deferredC) push("C", row);
 
-  return ["A", "H", "B", "C"].flatMap((category) => out[category].map((row, index) => ({ ...row, rank: `${category}${index + 1}` })));
+  return ["A", "U", "H", "B", "C"].flatMap((category) => out[category].map((row, index) => ({ ...row, rank: `${category}${index + 1}` })));
 }
 
-const NO_MOVE_REASONS = {
+export const ROSTER_CHANGED_STATUS = "BLOCKED: SAVED ROSTER CHANGED";
+const ROSTER_CHANGED_BLOCKER = "You reported Yahoo roster changes since the saved import; this pair is analysis only until the roster is reconciled.";
+const ROSTER_CHANGED_UNBLOCK = "Reconcile your roster (owner-authorized Yahoo-only roster refresh, or I HAVE RECONCILED MY ROSTER).";
+// Personal-Use Access: PERSONAL_PRIVATE has no owner wording; OWNER_SESSION, a missing or an invalid mode keep the text above.
+export function rosterChangedUnblockText(accessMode) {
+  return accessMode === "PERSONAL_PRIVATE" ? "Reconcile your roster (Yahoo-only roster refresh, or I HAVE RECONCILED MY ROSTER)." : ROSTER_CHANGED_UNBLOCK;
+}
+
+export const NO_MOVE_REASONS = {
+  NO_VERIFIED_LINEUP_GAIN: (count) => `No verified positive lineup improvement exists for this window. ${count} model-supported move(s) are shown as conditional analysis — lineup impact unverified.`,
   API_FAILED: "(e) The waiver analysis could not be read. This is not evidence that no useful move exists.",
+  ROSTER_CHANGED: "Your saved Yahoo roster is reported changed since the import; every move is analysis only until reconciled.",
   ENGINE_COULD_NOT_EVALUATE: "(c) The waiver engine could not evaluate add/drop pairs (roster capacity or evidence is insufficient). Named targets and blocked comparisons are still listed below.",
   NO_VERIFIED_AVAILABLE_PLAYERS: "(d) No verified available players were found in the saved player pool.",
   NONE_PASSED_ELIGIBILITY: "(b) Pairs exist, but none passed every gate (roster legality, protection, acquisitions, lineup scenario, transaction timing). See each row's blocker.",
@@ -1047,18 +1175,23 @@ const NO_MOVE_REASONS = {
   YAHOO_CHECK_REQUIRED: "(f) Model-supported pairs exist, but Yahoo transaction eligibility is not verified (see the IL issue above), so every such pair is HYPOTHETICAL - YAHOO CHECK REQUIRED and none is actionable.",
 };
 
-/** Why no Category A row exists (null when one does): one of five distinct reasons. */
-export function noMoveReason({ rows = [], transactions = null, board = null, failed = false } = {}) {
+/** Why no Category A row exists (null when one does). */
+export function noMoveReason({ rows = [], transactions = null, board = null, failed = false, rosterChanged = false } = {}) {
   if (rows.some((row) => row.category === "A")) return null;
   let code;
+  const unverified = rows.filter((row) => row.category === "U").length;
   if (failed && !transactions) code = "API_FAILED";
+  else if (rosterChanged) code = "ROSTER_CHANGED";
   else if (!capacityGate(transactions?.roster_capacity ?? board?.roster_capacity ?? null).open || transactions?.decision === "INSUFFICIENT EVIDENCE") code = "ENGINE_COULD_NOT_EVALUATE";
+  else if (unverified) code = "NO_VERIFIED_LINEUP_GAIN";
   else if (rows.some((row) => row.category === "H")) code = "YAHOO_CHECK_REQUIRED";
   else if (rows.some((row) => row.source === "top" || row.category === "C")) code = "NONE_PASSED_ELIGIBILITY";
   else if (board && Array.isArray(board.candidates) && board.candidates.length === 0 && !(transactions?.evaluated_pair_count > 0)) code = "NO_VERIFIED_AVAILABLE_PLAYERS";
   else code = "NO_BENEFICIAL_MOVE";
   const reasons = Array.isArray(transactions?.decision_reasons) ? transactions.decision_reasons.join(" ") : "";
-  return { code, header: NO_VERIFIED_MOVE, text: NO_MOVE_REASONS[code],
+  const reason = NO_MOVE_REASONS[code];
+  const text = typeof reason === "function" ? reason(unverified) : reason;
+  return { code, header: NO_VERIFIED_MOVE, text,
     backend: transactions?.decision ? `Backend decision: ${transactions.decision}.${reasons ? ` ${reasons}` : ""}` : null };
 }
 
@@ -1155,8 +1288,9 @@ export function cardActionability({ row = null, baseGate = null, daily = false }
 }
 
 /** r2 F4: the blocker for a COMPARE A PLAYER target (null when none applies); capacity first, then protection, then timing. */
-export function compareRowBlocker({ action = null, gate = null, daily = false, protectedDrop = false, eligibility = undefined } = {}) {
+export function compareRowBlocker({ action = null, gate = null, daily = false, protectedDrop = false, eligibility = undefined, rosterChanged = false } = {}) {
   if (!ACTIONABLE_DECISIONS.has(action)) return null;
+  if (rosterChanged) return { status: ROSTER_CHANGED_STATUS, blocker: ROSTER_CHANGED_BLOCKER };
   if (gate && !gate.open) return { status: "BLOCKED: ROSTER LEGALITY", blocker: gate.reason };
   if (protectedDrop) return { status: "BLOCKED: PROTECTED DROP", blocker: "You marked this player PROTECTED; comparison only." };
   // V2.2.1 (N1): a compare target is an ADD + DROP; it keeps its model action only when eligibility is fully CLEAR.
@@ -1474,6 +1608,19 @@ export function playerDayView(day, playerId) {
   if (starter && typeof games === "number" && games > 0) start = "USABLE START";
   else if (typeof games !== "number") { start = "START NOT VERIFIED"; reason = explanation?.inline ?? "Schedule unknown (not zero)."; }
   else if (games === 0) { start = "NO GAME"; reason = scheduleLabel(row).label; }
-  else { start = "NOT STARTED"; reason = row.slot === "IL" ? "In an injury slot." : "Benched by the backend optimizer for a better valid assignment."; }
+  else { start = "NOT STARTED"; reason = row.slot === "IL" ? "In an injury slot." : benchReason(row); }
   return { date, slot: row.slot ?? "?", game: playerGamesText(row), start, reason };
+}
+
+const EXCLUDED_YAHOO_CODES = new Set(["O", "OFS", "NA"]);
+
+/** D-2: a bench row excluded by its saved Yahoo status (backend EXCLUDED classification or O/OFS/NA) names that status; no return date is inferred. */
+function benchReason(row) {
+  const code = String(row?.yahoo_status ?? "").trim().toUpperCase();
+  if (row?.status_state === "EXCLUDED" || EXCLUDED_YAHOO_CODES.has(code)) {
+    return code
+      ? `Not started: saved Yahoo status ${code} excludes this player from lineup recommendations.`
+      : "Not started: the saved Yahoo status classification excludes this player from lineup recommendations.";
+  }
+  return "Benched by the backend optimizer for a better valid assignment.";
 }

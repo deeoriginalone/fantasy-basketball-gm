@@ -1191,7 +1191,8 @@
   (the default nginx access-log format does not record it).
 - Do not re-import providers or mutate production for documentation validation.
   Do not bypass TLS validation. The API has no general user authentication and
-  must remain on a trusted network.
+  must remain on a trusted network. Provider-calling writes are additionally
+  gated by the access mode (see rules 28–31 below).
 - Keep credentials, observer secrets, private backups, operational
   fingerprints, and sensitive runtime values out of source control and reports.
 
@@ -1338,8 +1339,10 @@ interpretation. Status, dated counts and measurements live in
 
 1. **Yahoo is authoritative** for fantasy roster and league data: slots,
    eligibility, statuses, settings and weekly acquisition counts.
-2. **Persisted NBA data** supplies stats and schedules. The page never calls
-   a provider.
+2. **Persisted NBA data** supplies stats and schedules. Page reads never
+   call a provider. *(Corrected 2026-12-29: since V2.3.3.5 the page can
+   start a confirmed provider refresh only through the access-gated and
+   backup-gated POST in rules 28–39.)*
 3. **IL occupancy and current IL eligibility are separate facts.** Occupying
    an IL slot does not prove the player is still IL-eligible, and losing
    eligibility does not remove him from the slot.
@@ -1396,3 +1399,162 @@ interpretation. Status, dated counts and measurements live in
     database. Preview results are not production evidence.
 17. **No Yahoo transaction execution is implemented.** All analysis is
     read-only; the owner executes any move manually in Yahoo.
+18. **The `/matchup` dashboard layer is presentation only** (V2.3,
+    `frontend/src/matchupDashboard.js`). Summary cards, move cards and
+    roster rows reuse the existing backend results and shared helpers.
+    They must not re-score, re-rank or re-derive transaction eligibility.
+    Unknown values are shown as not verified, unavailable or not reported,
+    never as zero. Yahoo-check moves are never actionable.
+19. **A lineup-analysis failure must not hide the saved roster** (V2.3.1).
+    MY ROSTER can render from `/rosters` independently. A saved roster is a
+    dated snapshot, and its freshness comes from the backend verdict, not
+    from `/rosters` `roster_data_status`, which compares import order
+    rather than age.
+20. **Slot-settings 409s are structured but stay 409** (V2.3.1). The codes
+    are `SLOT_SETTINGS_STALE`, `SLOT_SETTINGS_MISSING` and
+    `SLOT_SETTINGS_INVALID`. The 24-hour settings freshness gate stays in
+    place, and stale settings are never turned into a successful lineup or
+    evaluated moves. The fix for stale settings is an authorized Yahoo
+    import.
+
+Rules 21–27 come from V2.3.1 follow-ups and the offline learning engine
+(V2.3.2–V2.3.3.1). That work was uncommitted and pending owner review when
+recorded on 2026-12-29 *(dated correction 2026-12-29: committed in the
+V2.3.3.5A repository closeout commit; not deployed)*; evidence is listed in
+[current state](status/current-state.md#learning-engine-and-v231-follow-ups-2026-12-29).
+
+21. **One strict Yahoo slot rule** (D-1 correction). Player position labels
+    are read literally; only the slot side expands (G slot accepts PG/SG/G,
+    F slot accepts SF/PF/F, UTIL/BN accept anyone). Lineup, waivers and
+    draft utility share it. The G/F → core expansion in
+    `_canonical_position` is kept only for draft scarcity statistics.
+22. **Saved Yahoo slots only break exact ties** (R-1). They never trade a
+    start, value or uncertainty for stability.
+23. **Model promotion is an explicit owner action.** No code path promotes
+    a challenger; the champion stays Model A `waiver-season-blend-phase8`
+    until the owner decides. Pre-registered bars are not relaxed after
+    results.
+24. **Prediction-store selection is explicit and fails closed.** Only a
+    registered store with a verified checksum, hash chain, count and head
+    is evaluated; there is no fallback and no newest-file selection.
+    Frozen predictions are never modified.
+25. **Learning freshness uses import-run timestamps only.** Row-change
+    times such as `player_identity.updated_at` are rejected; a missing
+    required stamp is UNVERIFIED, never substituted.
+26. **Yahoo status evidence reuses the canonical interpreter.** A missing
+    status field is never "healthy"; identity problems take precedence.
+27. **Genuine, replay, shadow and synthetic results stay separately
+    labelled.** An outcome exists only for a Final counting game imported
+    after tipoff; DNP is participation, not a zero-point error. Decision
+    states (recommended, owner action, Yahoo confirmed, actual) are never
+    inferred from one another.
+
+*Fix Round 1 addendum (2026-12-29), correcting rule 26:* the phrase
+"identity problems take precedence" is **not** the canonical rule. The
+canonical interpreter keeps an explicit Yahoo designation as explicit. The
+learning module (`status_semantics.assess_status`) alone applies a
+conservative identity-over-explicit-status overlay, which does not affect
+waiver eligibility or recommendations. Owner acceptance of that overlay is
+pending (`qa-work/v2331-learning-validation/04-yahoo-status-semantics.md`
+addendum, `16-data-quality-review.md` F2).
+
+## Refresh, Personal-Use Access and Provider-Write Safety (V2.3.3.5 / V2.3.3.5A)
+
+These are durable engineering rules. Release state, dated evidence and
+deployment status are in [current state](status/current-state.md), and the
+operator description is in the README.
+
+28. **Every provider-calling write goes through one access dependency**
+    (`owner_auth.require_access`). Those writes are the matchup refresh,
+    the waiver refresh, the manual NBA, league and player imports, and
+    draft sync. A new write route that reaches Yahoo or NBA must use it
+    too; the route-inventory test classifies every non-GET route. GET
+    routes never call a provider.
+29. **The access mode comes from server settings only.** It is never read
+    from a request parameter, header or cookie. `OWNER_SESSION` is the
+    default when the setting is absent; any unknown value fails closed
+    (`ACCESS_MODE_INVALID`).
+30. **Personal-use access semantics (`PERSONAL_PRIVATE`).**
+    - No login, secret or cookie.
+    - A write is accepted only from a client address derived through
+      verified trusted proxies, inside an explicit private allowlist.
+    - The write must carry an exact allowed `Origin` and, when present,
+      `Sec-Fetch-Site: same-origin`.
+    - A private-looking address (for example the home LAN) is never
+      trusted by default.
+    - The allowlist and the trusted-proxy list must each be narrow,
+      private and host-bit-clean. One invalid entry disables the mode;
+      the mode never widens.
+    - Logs record decision codes only, never addresses or forwarded
+      headers.
+31. **Trusted-proxy verification.**
+    - Forwarded headers are honoured only when the immediate peer is a
+      configured trusted proxy.
+    - The client is taken at exactly the configured hop count from the
+      right, and every hop to its right must be a trusted proxy.
+    - Trust only individually verified proxy peers (/32), never a whole
+      container subnet, because a subnet includes the gateway reachable
+      from host processes.
+    - Proxy addresses must be verified against the actual topology
+      before use and pinned if they must stay stable.
+32. **Owner-session fallback (`OWNER_SESSION`).**
+    - An owner secret meeting the minimum length plus an exact origin; a
+      short secret or malformed origin fails closed.
+    - The session is an HMAC-signed, HttpOnly, SameSite=Strict cookie
+      scoped to `/api`, with a fixed expiry and a login rate limit.
+    - Rotating the secret is the only global revocation.
+    - The secret is never logged, echoed, bundled or committed.
+33. **Provider writes are backup-gated.** Every provider-calling write
+    except draft sync requires a fresh, restore-validated backup. The
+    manifest is private, and the dump beside it is re-verified (format,
+    size, checksum, permissions, not a symlink). Any problem fails closed
+    with a code and never exposes paths, checksums or database names.
+    Backups and manifests never enter Git.
+34. **Synthetic-preview isolation.**
+    - Synthetic providers are preview-only and replay persisted rows;
+      they never contact Yahoo or NBA and never read the stored OAuth
+      token.
+    - They refuse to start beside any real credential setting, or with a
+      database that holds a `yahoo_credentials` row.
+    - While they are active, manual imports are refused and the UI labels
+      the data as synthetic.
+    - Synthetic results are never live-provider evidence, and the
+      synthetic flags are never set in production.
+35. **Refresh job idempotency.** At most one refresh job runs per process,
+    and a provider advisory lock covers other processes. A start during an
+    active job joins it. A repeated `client_request_id` returns the same
+    job without a new run, and reusing it for another scope is a 409.
+    Idempotency memory is in-process only.
+36. **Ambiguous-start handling.** When a start's outcome is unknown
+    (network error, timeout, gateway error, an unmapped 5xx), the client
+    keeps the request id, reconciles with GET only, and settles only on a
+    job carrying that id. It never re-POSTs automatically and never claims
+    that no data changed.
+37. **Partial failure keeps previous data.** A failed stage saves nothing
+    and keeps its previous snapshot. Earlier committed stages are not
+    rolled back. A combined refresh stops before NBA when Yahoo failed. No
+    job restarts automatically. Every finished job clears the in-process
+    waiver context cache. The owner's roster-changed flag is cleared only
+    by the owner's explicit confirmation.
+38. **Data-source authority.**
+    - Yahoo is authoritative for league, roster, slot, status and
+      acquisition state.
+    - Persisted NBA data supplies stats and schedules.
+    - Recalculate re-reads saved data only.
+    - Missing or stale evidence fails closed and is never shown as zero
+      or as current.
+39. **Yahoo transaction boundaries.** The app never executes Yahoo
+    add/drop, waiver claims, trades or lineup changes. The Yahoo client
+    stays guarded against transaction and practice-league paths. Refresh
+    writes only the application database through the existing importers.
+    Model-supported moves are never presented as Yahoo-ready without the
+    required verification.
+40. **Prediction-store immutability.** Frozen prediction stores and
+    published evaluation artifacts are never modified or overwritten. New
+    evaluations use new run directories, and store selection is explicit
+    and checksum-verified (rule 24). Model promotion stays an explicit
+    owner action (rule 23).
+41. **Commit is not deployment.** Pushing to `main` does not change the
+    running application. Deployment, production environment changes,
+    enabling refresh and the first live Yahoo or NBA refresh are each
+    separately authorized.

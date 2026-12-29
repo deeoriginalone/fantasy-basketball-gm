@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session
+from app.core.owner_auth import require_access
 from app.features.draft.contracts import (
     DraftBoardView,
     DraftMockActionRequest,
@@ -231,7 +232,9 @@ async def read_session_sync(
     return await get_draft_sync_state(session, session_id)
 
 
-@v2_router.post("/sessions/{session_id}/sync", response_model=DraftSyncResult)
+# V2.3.3.5A personal-use access: the only draft write that reaches Yahoo (sync_yahoo_draft_results -> YahooAuthService
+# access token + YahooFantasyClient draft results), so it carries the same access guard as the provider refreshes.
+@v2_router.post("/sessions/{session_id}/sync", response_model=DraftSyncResult, dependencies=[Depends(require_access)])
 async def sync_session(
     session_id: str,
     session: AsyncSession = Depends(get_session),

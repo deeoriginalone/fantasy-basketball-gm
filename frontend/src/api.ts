@@ -13,8 +13,9 @@ import type {
   TeamCategoryBaseline,
   YahooRosterBaseline,
 } from "./types";
-import type { WaiverBoard, WaiverImpact, WaiverMode, WaiverRefreshStatus, TransactionAnalysis } from "./waiverTypes";
+import type { MatchupRefreshScope, MatchupRefreshStatus, OwnerSession, WaiverBoard, WaiverImpact, WaiverMode, WaiverRefreshStatus, TransactionAnalysis } from "./waiverTypes";
 import type { LineupContext, LineupPlanResponse, LineupResponse, LineupScenarioBatchResponse, LineupScenarioResponse, ScenarioWindow } from "./lineupTypes";
+import type { ModelPerformanceResponse } from "./modelPerformance.js";
 
 export type MockRehearsalAction =
   | "normal" | "fast" | "step_one_pick" | "deliver_next_snapshot" | "pause_source"
@@ -52,9 +53,11 @@ export class ApiError extends Error {
   retryable: boolean;
   requestId: string | null;
   mismatches: string[];
+  /** V2.3.1: scalar fields of a structured error detail (e.g. settings_imported_at) for VIEW TECHNICAL DETAILS. */
+  details: Record<string, string | number | boolean | null>;
 
   constructor(status: number, message: string, mismatches: string[] = [], options: {
-    code?: ApiErrorCode; retryable?: boolean; requestId?: string | null;
+    code?: ApiErrorCode; retryable?: boolean; requestId?: string | null; details?: Record<string, string | number | boolean | null>;
   } = {}) {
     super(message);
     this.status = status;
@@ -62,6 +65,7 @@ export class ApiError extends Error {
     this.retryable = options.retryable ?? RETRYABLE_STATUSES.has(status);
     this.requestId = options.requestId ?? null;
     this.mismatches = mismatches;
+    this.details = options.details ?? {};
   }
 }
 
@@ -94,6 +98,8 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs?: numb
   try {
     response = await fetch(path, {
       ...init,
+      // V2.3.3.5A: the owner session cookie (HttpOnly, SameSite=Strict) is sent to this origin only.
+      credentials: "same-origin",
       signal: controller.signal,
       headers: {
         ...(init.body ? { "Content-Type": "application/json" } : {}),
@@ -125,10 +131,12 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs?: numb
   }
   if (!response.ok) {
     // Non-JSON bodies (for example an nginx 504 page) are never shown; only the status is used.
-    const body = parsed && typeof payload === "object" && payload !== null ? payload as { detail?: unknown } : null;
+    const body = parsed && typeof payload === "object" && payload !== null ? payload as { detail?: unknown; code?: unknown } : null;
     const detail = body?.detail;
+    // V2.3.3.5A: a structured error is read from `detail` (FastAPI HTTPException) or, failing that, a top-level `code` body.
     const structured = typeof detail === "object" && detail !== null && !Array.isArray(detail)
-      ? detail as Record<string, unknown> : null;
+      ? detail as Record<string, unknown>
+      : detail === undefined && typeof body?.code === "string" ? body as Record<string, unknown> : null;
     const mismatches = Array.isArray(structured?.mismatches)
       ? structured.mismatches.filter((item): item is string => typeof item === "string")
       : [];
@@ -140,8 +148,15 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs?: numb
       ...mismatches.map(safeText), ...validation].filter((part): part is string => part !== null);
     const message = parts.length ? [...new Set(parts)].join(" · ") : statusMessage(response.status);
     const code = typeof structured?.code === "string" ? structured.code : undefined;
+    // V2.3.1: only scalar structured fields are kept (sanitized text; nested payloads are never copied).
+    const details: Record<string, string | number | boolean | null> = {};
+    for (const [key, value] of Object.entries(structured ?? {})) {
+      if (key === "message" || key === "code" || key === "mismatches") continue;
+      if (value === null || typeof value === "number" || typeof value === "boolean") details[key] = value;
+      else if (typeof value === "string") { const safe = safeText(value); if (safe !== null) details[key] = safe; }
+    }
     throw new ApiError(response.status, message, mismatches, {
-      code, requestId,
+      code, requestId, details,
       retryable: code === "RECOMMENDATION_CONTRACT_VIOLATION" ? false : undefined,
     });
   }
@@ -155,6 +170,9 @@ const WAIVER_READ_TIMEOUT_MS = 75_000;
 const LINEUP_READ_TIMEOUT_MS = 75_000;
 
 export const api = {
+  // V2.3.2 Phase O: read-only offline MODEL PERFORMANCE summary (no parameters; fetched only when the section opens).
+  modelPerformance: (signal?: AbortSignal) =>
+    request<ModelPerformanceResponse>("/api/v1/learning/model-performance", { signal }, 30_000),
   getWaivers: (mode: WaiverMode, signal?: AbortSignal) =>
     request<WaiverBoard>(`/api/v1/waivers?${new URLSearchParams({ mode })}`, { signal }, WAIVER_READ_TIMEOUT_MS),
   getWaiverTransactions: (mode: WaiverMode, signal?: AbortSignal) =>
@@ -223,6 +241,20 @@ export const api = {
       `/api/v1/team-category-baseline?league_key=${encodeURIComponent(leagueKey)}`,
       { signal },
     ),
+  // V2.3.3.5: /matchup DATA STATUS & REFRESH (never the waiver refresh route). GET is read-only status.
+  // Kept outside the GET-only waiver and lineup sections (one deliberate waiver mutation; lineup reads only).
+  getMatchupRefresh: (signal?: AbortSignal) =>
+    request<MatchupRefreshStatus>("/api/v1/matchup/refresh", { signal }, 30_000),
+  // Owner-confirmed provider refresh: reads Yahoo/NBA and writes only the app database; never a Yahoo transaction.
+  startMatchupRefresh: (body: { scope: MatchupRefreshScope; client_request_id: string; confirm: true }) =>
+    request<MatchupRefreshStatus>("/api/v1/matchup/refresh", { method: "POST", body: JSON.stringify(body) }, 30_000),
+  // V2.3.3.5A: owner session (server-side signed HttpOnly cookie). The secret is sent once in the POST body and never stored.
+  getOwnerSession: (signal?: AbortSignal) =>
+    request<OwnerSession>("/api/v1/owner/session", { signal }, 30_000),
+  unlockOwner: (secret: string) =>
+    request<OwnerSession>("/api/v1/owner/session", { method: "POST", body: JSON.stringify({ secret }) }, 30_000),
+  lockOwner: () =>
+    request<OwnerSession>("/api/v1/owner/session", { method: "DELETE" }, 30_000),
   getSessions: () => request<DraftSession[]>("/api/v2/draft/sessions"),
   getMockSessions: () => request<DraftSession[]>("/api/v2/draft/mock-sessions"),
   deleteMockSession: (sessionId: string) =>

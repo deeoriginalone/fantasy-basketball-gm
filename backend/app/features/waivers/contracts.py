@@ -1445,8 +1445,11 @@ class RefreshJob(BaseModel):
     job_id: str
     state: RefreshOverallState
     active: bool
-    scope: Literal["ALL", "FAILED_STAGES"] = "ALL"
+    # V2.3.3.5: Daily Matchup scoped refreshes; the Waiver Center keeps using ALL / FAILED_STAGES.
+    scope: Literal["ALL", "FAILED_STAGES", "YAHOO_ONLY", "NBA_ONLY", "YAHOO_THEN_NBA"] = "ALL"
     retry_of: str | None = None
+    # Caller-supplied idempotency key; a repeat of the most recent job's key returns that job.
+    client_request_id: str | None = None
     league_key: str
     team_key: str
     season: str | None = None
@@ -1474,6 +1477,8 @@ class EvidenceStatus(BaseModel):
 class RefreshStatus(BaseModel):
     job: RefreshJob | None = None
     already_running: bool = False
+    # True when the request repeated the most recent job's client_request_id and that job was returned.
+    duplicate_request: bool = False
     evidence: list[EvidenceStatus] = Field(default_factory=list)
     needs_refresh: bool
     stale_stages: list[str] = Field(default_factory=list)
