@@ -105,7 +105,25 @@ historical, stat-based evidence behind it, never a projection.
 
 ## Immediate
 
-**Latest (2026-12-29, repository closeout):** V2.3 through V2.3.3.5A
+**Latest (2026-12-29, V2.3.3.5B production activation readiness):**
+preparation only; nothing was deployed or changed in production. HEAD
+`82005e2` (= `origin/main`) is **not deployed**: production runs an older
+2026-12-27 build. Gates:
+
+- backup **BLOCKED** (no production backup);
+- router exposure and DHCP reservations **NOT VERIFIED** (owner actions
+  R-1 and D-1);
+- proxies verified but dynamic (owner decision N-1);
+- access configuration absent (owner decision A-1);
+- `watchtower` can recreate production Caddy and PostgreSQL (owner
+  decision W-1).
+
+The procedure is in the
+[production activation runbook](../runbooks/production-activation.md); the
+status is in
+[current state](current-state.md#v2335b-production-activation-readiness-2026-12-29).
+
+**Previous (2026-12-29, repository closeout):** V2.3 through V2.3.3.5A
 (including the refresh controls, the backup gate, synthetic preview
 providers and personal-use access) is **implemented and validated locally
 (DONE)** and committed and pushed to `main` in the closeout commit (hash in
@@ -770,6 +788,19 @@ None of these remain future development work.
 **Prioritized next steps.** Each needs its own owner authorization.
 Preparing deployment is not deploying.
 
+*V2.3.3.5B update (2026-12-29):* steps 3 and 4 are **prepared**: the proxy
+peers were verified, and a proposed Compose override and `.env` additions
+were rendered and checked, but not applied. Steps 1, 2 and 5 are still open
+(R-1, D-1, backup BLOCKED). New owner decisions:
+
+- **N-1:** pin static addresses, which needs one network recreation;
+- **W-1:** exclude the production services from `watchtower`;
+- **A-1:** choose the access mode.
+
+Step 2 now also covers the server's own address (192.168.0.85 uses DHCP).
+Steps 6 to 12 follow the
+[production activation runbook](../runbooks/production-activation.md).
+
 1. **Confirm router exposure.** In the router admin page, confirm there
    is no port-forward and no UPnP mapping for 18002 or 5190. Until then
    production refresh stays disabled.
@@ -798,7 +829,9 @@ Preparing deployment is not deploying.
 7. **Deploy the validated application.** Rebuild and recreate only the
    approved services; no migration is involved.
 8. **Perform GET-only production acceptance.**
-   - `/api/health`;
+   - `GET /api/v1/health` *(dated correction 2026-12-29, V2.3.3.5B: the
+     route in source is `/api/v1/health`; this step previously read
+     `/api/health`)*;
    - `GET /api/v1/matchup/refresh` controls: the access mode, the backup
      state and `synthetic_providers=false`;
    - `/matchup` and `/waivers` render through Caddy;

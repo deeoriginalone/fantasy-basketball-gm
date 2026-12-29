@@ -2019,9 +2019,9 @@ Release state recorded 2026-12-29. Details are in
 |---|---|
 | Implemented locally | **Yes** |
 | Validated locally | **Yes**: independent reviews plus test and preview evidence in the local, git-ignored `qa-work/` |
-| Committed | The 2026-12-29 repository closeout commit on `main`. Its hash is in `git log` and in the local record `qa-work/v2335a-repository-closeout/05-commit-and-push.md` (a commit cannot contain its own hash) |
+| Committed | `82005e2` on `main`, the 2026-12-29 repository closeout commit *(hash added 2026-12-29 by the V2.3.3.5B documentation commit)* |
 | Pushed | The same commit, pushed to `origin/main` with a normal fast-forward |
-| Deployed to production | **NOT DONE.** Production still runs the older images started 2026-12-27, which predate V2.3. `GET /api/v1/matchup/refresh` returns 404 there |
+| Deployed to production | **NOT DONE.** Production still runs the older images started 2026-12-27, which predate V2.3. `GET /api/v1/matchup/refresh` returns 404 there. Activation is prepared but not executed: see the [production activation runbook](docs/runbooks/production-activation.md) |
 | Refresh enabled in production | **NO** |
 | Live Yahoo/NBA refresh through the new controls | **NOT VERIFIED.** Every run of the new controls used synthetic preview providers |
 

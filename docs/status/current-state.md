@@ -1,4 +1,6 @@
-# CURRENT STATE — V2.3 Through V2.3.3.5A Implemented and Validated Locally and Committed in the 2026-12-29 Repository Closeout (NOT Deployed; Refresh NOT Enabled in Production; Live Provider Refresh Through the New Controls NOT Verified); Champion Model A Kept; V1–V2.2.1 and Slice 4 Committed (Not Deployed); Yahoo Identity Blocked — 2026-12-29
+# CURRENT STATE — V2.3 Through V2.3.3.5A Committed and Pushed (`82005e2`), NOT Deployed; Production Activation Prepared but NOT Executed (V2.3.3.5B: Backup BLOCKED, Router/DHCP NOT VERIFIED); Refresh NOT Enabled; Live Provider Refresh NOT Verified; Champion Model A Kept — 2026-12-29
+
+*Previous H1 (kept for chronology): "CURRENT STATE — V2.3 Through V2.3.3.5A Implemented and Validated Locally and Committed in the 2026-12-29 Repository Closeout (NOT Deployed; Refresh NOT Enabled in Production; Live Provider Refresh Through the New Controls NOT Verified); Champion Model A Kept; V1–V2.2.1 and Slice 4 Committed (Not Deployed); Yahoo Identity Blocked — 2026-12-29".*
 
 *Previous H1 (kept for chronology): "CURRENT STATE — Learning Engine
 V2.3.2–V2.3.3.1 (Offline, Champion Model A Kept), V2.3.1 With D-1/D-2/D-3
@@ -14,13 +16,15 @@ closeout.** Each state is tracked separately:
 |---|---|
 | IMPLEMENTED LOCALLY | **DONE**: V2.3, V2.3.1, V2.3.2, V2.3.3, V2.3.3.1, V2.3.3.2, V2.3.3.3 (evaluation gate only, no source change), V2.3.3.4, V2.3.3.5 and V2.3.3.5A |
 | VALIDATED LOCALLY | **DONE**: independent reviews and test and preview evidence recorded in local `qa-work/` (summary below) |
-| COMMITTED | **This closeout commit on `main`.** The hash is recorded in `git log` and in `qa-work/v2335a-repository-closeout/05-commit-and-push.md`; a commit cannot contain its own hash. Base: `b3c8aa8` |
-| PUSHED | The same commit, pushed to `origin/main` with a normal fast-forward. The push result is recorded in `05-commit-and-push.md` |
-| DEPLOYED | **NOT DONE.** Production runs the older images started 2026-12-27; it does not serve V2.3+ (`GET /api/v1/matchup/refresh` returns 404). Deployment is not authorized |
+| COMMITTED | **DONE: `82005e2`** on `main` (the repository closeout commit; base `b3c8aa8`). *(Dated update 2026-12-29, V2.3.3.5B: the hash can now be stated; previously it was only in `git log`.)* |
+| PUSHED | **DONE:** `82005e2` pushed to `origin/main` with a normal fast-forward (`b3c8aa8..82005e2`) |
+| DEPLOYED | **NOT DONE.** Production runs the older images started 2026-12-27; it does not serve V2.3+ (`GET /api/v1/matchup/refresh` returns 404). Deployment is not authorized. *(Re-verified 2026-12-29 by V2.3.3.5B: the running api source is `e886b63` plus four files from an uncommitted 2026-12-27 build; see [V2.3.3.5B](#v2335b-production-activation-readiness-2026-12-29).)* |
 | LIVE PROVIDER VERIFIED (new refresh controls) | **NOT VERIFIED.** Every refresh-control run used synthetic preview providers. Production refresh is **not enabled** |
 
 Details are in
 [V2.3.3.2 to V2.3.3.5A and Repository Closeout](#v2332-to-v2335a-and-repository-closeout-2026-12-29).
+Production activation readiness (prepared, not executed) is in
+[V2.3.3.5B](#v2335b-production-activation-readiness-2026-12-29).
 
 **Earlier milestone status (2026-12-29, Phase K): V2.3.1 follow-ups and the
 offline learning engine (V2.3.2, V2.3.3, V2.3.3.1)** — recorded in the Phase K
@@ -155,6 +159,53 @@ V1 to V2.2.1 section below.*
 semantics and the snapshot’s link to the current account remain unverified.
 Configured analysis is unchanged. No resolver or UI change.
 
+## V2.3.3.5B Production Activation Readiness (2026-12-29)
+
+**Status: PREPARATION ONLY. Nothing was deployed, rebuilt, recreated,
+written or refreshed.** Read-only inspection from about 19:20 UTC. The full
+procedure, proposed configuration and acceptance plan are in the
+[production activation runbook](../runbooks/production-activation.md).
+
+| Gate | Result |
+|---|---|
+| Repository | **PASS**: `main` = `origin/main` = remote = `82005e2`, clean tree, no pending post-commit edits |
+| Canonical documentation | **PASS**: reconciled in this documentation commit (the `/api/v1/health` route, the exact commit hash, the production version and the readiness findings) |
+| Production version | **Older build, NOT DEPLOYED.** The api source equals `e886b63` except `app/main.py` (= its `efa98b9` version) and three `app/features/lineup/` files that match no commit. The frontend bundle has no V2.3+ feature. `/api/v1/health` 200, `/api/v1/matchup/refresh` 404 |
+| Migration delta | **None.** `0001`–`0006` in production and at HEAD; no new table |
+| Router exposure | **NOT VERIFIED.** 18002 (Caddy) and 5190 (preview) listen on `0.0.0.0`. UPnP lists only the Tailscale UDP mapping and none for 18002 or 5190. Static port-forwards and firewall rules could not be read. Owner action R-1 |
+| DHCP reservations | **NOT VERIFIED.** The router is the DHCP server (Pi-hole DHCP is off). **The server (192.168.0.85) itself uses DHCP**, as does the desktop. Owner action D-1 |
+| Trusted proxies | **VERIFIED now, NOT STABLE.** nginx `172.21.0.4` receives only from Caddy `172.21.0.5`; hops = 2; trust exactly those /32s, never `172.21.0.0/16`. Addresses are dynamic. Owner decision N-1 (pin them; one network recreation) |
+| Access mode | **OWNER ACTION REQUIRED.** The code is verified; production sets none of the settings. Proposed: `PERSONAL_PRIVATE` with placeholders (owner decision A-1) |
+| Backup | **BLOCKED.** No production backup or manifest exists (`backups/refresh-readiness/` is empty; the only manifest is for the preview database) |
+| Rollback | **NOT VERIFIED.** The procedure is ready; rollback images are not tagged yet |
+| Deployment / acceptance / first refresh | **Runbooks prepared, NOT EXECUTED** |
+| Unplanned recreation | **New risk:** `watchtower` monitors all containers, including production Caddy and PostgreSQL. Owner decision W-1 |
+
+Facts that change the deployment's behaviour:
+
+- Deploying HEAD without the new settings is fail-closed. REFRESH WAIVER
+  DATA (`POST /api/v1/waivers/refresh`), the manual import routes and
+  `POST /api/v2/draft/sessions/{id}/sync` return 503
+  `OWNER_AUTH_NOT_CONFIGURED`, although they run without authentication in
+  production today.
+- nginx resolves `api` once at start. Recreating only the api can leave
+  nginx with a stale address (502) until the frontend restarts, which may
+  give nginx a new address.
+- Independent reviews (2026-12-29): repository guardian, security, data
+  quality, automation and basketball QA. All findings were applied to the
+  [runbook](../runbooks/production-activation.md) before this commit:
+  - the override is split into access and network (N-1) files;
+  - W-1 needs an explicit db/caddy recreation (step 11a);
+  - a frontend restart follows every api-only recreate;
+  - acceptance expectations are corrected, with negative probes added;
+  - first-refresh success is defined by job state, per-stage verification
+    and a baseline taken after the api restart;
+  - a database-restore procedure is added (NOT VERIFIED).
+
+  Two code follow-ups are proposed, not done: reject Docker bridge
+  addresses in the private client list, and discard a pooled connection
+  when the advisory unlock fails.
+
 ## V2.3.3.2 to V2.3.3.5A and Repository Closeout (2026-12-29)
 
 **Recorded 2026-12-29 by the documentation auditor, under the owner's
@@ -263,6 +314,8 @@ those in the table at the top of this file:
   - active Yahoo draft sync under the new guard.
 
 ### Production facts (unchanged by this closeout)
+
+*Dated update 2026-12-29 (V2.3.3.5B): re-verified read-only; the exact running version and the network findings are in [V2.3.3.5B](#v2335b-production-activation-readiness-2026-12-29).*
 
 Read-only checks recorded 2026-12-29 in
 `qa-work/v2335a-personal-access/final-report.md` §3 and

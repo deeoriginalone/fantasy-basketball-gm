@@ -1558,3 +1558,14 @@ operator description is in the README.
     running application. Deployment, production environment changes,
     enabling refresh and the first live Yahoo or NBA refresh are each
     separately authorized.
+42. **Trusted proxies are exact, re-verified peers.** Trust only the /32
+    addresses of the proxies actually in the chain (production: Caddy, then
+    nginx, so hops = 2), never a Docker subnet. Re-verify them after any
+    recreation of `frontend` or `caddy`, unless the addresses are pinned.
+    A peer that moved fails closed (403 `PRIVATE_ACCESS_UNVERIFIED`).
+    *(Added 2026-12-29, V2.3.3.5B.)*
+43. **Production must not change unplanned.** Image updaters such as
+    `watchtower`, a DHCP lease change on the server or the desktop, and
+    container recreation all alter the verified baseline. Each must be
+    controlled or re-verified before relying on access, backup or
+    acceptance evidence. *(Added 2026-12-29, V2.3.3.5B.)*
