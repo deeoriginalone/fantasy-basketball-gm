@@ -105,7 +105,20 @@ historical, stat-based evidence behind it, never a projection.
 
 ## Immediate
 
-**Latest (2026-12-29, V2.3.3.5B production activation readiness):**
+**Latest (2026-12-29, V2.3.3.5C/D security fix and activation gates):**
+the Docker-bridge client and subnet-proxy configuration defect is fixed,
+tested (full suite 2358 passed, 0 failed) and committed in the V2.3.3.5D
+security commit. It is **not deployed**. Backup tooling and the restore
+procedure are validated on disposable data only. Next, in order:
+1. Owner actions R-1 and D-1, and decisions A-1, W-1 and N-1, plus the
+   `.env` edit (Gate A).
+2. The production backup B-1 and rollback tags (Gate B).
+3. The controlled deployment and acceptance (Gate C).
+
+Status:
+[current state](current-state.md#v2335cd-production-security-fix-and-activation-gates-2026-12-29).
+
+**Previous (2026-12-29, V2.3.3.5B production activation readiness):**
 preparation only; nothing was deployed or changed in production. HEAD
 `82005e2` (= `origin/main`) is **not deployed**: production runs an older
 2026-12-27 build. Gates:

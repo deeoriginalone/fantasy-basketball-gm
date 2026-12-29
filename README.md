@@ -2150,8 +2150,9 @@ this order:
    `PRIVATE_ACCESS_DENIED`: the derived client must be inside
    `FBGM_PRIVATE_CLIENT_CIDRS`.
 
-The same rules apply to both CIDR lists. Each list is comma-separated, and
-one bad entry rejects the whole list. Each entry:
+The following rules apply to both CIDR lists. Each list is comma-separated,
+and one bad entry rejects the whole list (503
+`PRIVATE_ACCESS_NOT_CONFIGURED`). Each entry:
 
 - must be a strict network: host bits zero, so `192.168.1.0/24` is valid
   and `192.168.1.5/24` is not;
@@ -2159,6 +2160,24 @@ one bad entry rejects the whole list. Each entry:
 - must lie wholly inside `10.0.0.0/8`, `172.16.0.0/12`,
   `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, `::1/128` or
   `fc00::/7`.
+
+Additional rules (V2.3.3.5C), also failing closed with 503:
+
+- no client entry may overlap `172.16.0.0/12`, the Docker bridge pool
+  range. Server-local, hairpin and Docker userland-proxy traffic arrives
+  from the bridge gateway, so such an entry would authorize it. A real
+  LAN inside that range must use OWNER_SESSION;
+- every trusted proxy must be an exact host (`/32` or `/128`, or a bare
+  address), never a subnet;
+- no client entry may overlap a trusted proxy.
+
+Docker can also allocate `192.168.0.0/16` pools once the `172.x` pools are
+exhausted; these are not detected, so check `docker network ls` before
+activation. Loopback clients remain accepted. IPv4-mapped IPv6 entries
+(`::ffff:a.b.c.d`) are outside the accepted ranges and also fail closed;
+write the plain IPv4 address. Keep the client list to the single desktop
+`/32`, never the server's own LAN address (server-local requests to the
+published port can arrive from it).
 
 Other PERSONAL_PRIVATE rules:
 

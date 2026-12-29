@@ -159,6 +159,51 @@ V1 to V2.2.1 section below.*
 semantics and the snapshot’s link to the current account remain unverified.
 Configured analysis is unchanged. No resolver or UI change.
 
+## V2.3.3.5C/D Production Security Fix and Activation Gates (2026-12-29)
+
+**Status: security fix implemented, validated locally and committed in the
+V2.3.3.5D security commit on top of `ea8fb59` (hash in `git log`). It is
+NOT deployed. Nothing in production was recreated, backed up, written or
+refreshed.**
+
+- **Security fix (`backend/app/core/owner_auth.py`).** PERSONAL_PRIVATE
+  configuration now fails closed (503 `PRIVATE_ACCESS_NOT_CONFIGURED`) when
+  a client entry overlaps `172.16.0.0/12` (every Docker bridge and gateway on
+  this host), when a trusted proxy is not an exact host (`/32`, `/128`), or
+  when client and proxy lists overlap. Test-first: 15 new cases failed before
+  the fix. Final results (V2.3.3.5D, disposable PostgreSQL on the required
+  `fbgm-v221-db` harness): focused suite 164 passed; full backend suite
+  **2358 passed, 2 skipped, 1 xfailed, 0 failed**. An earlier V2.3.3.5C run
+  on a differently named harness had 8 `test_v233_persistence.py` failures,
+  all from that file's host-name guard. The proposed production values
+  remain valid.
+- **Backup tooling** validated on a disposable synthetic database only:
+  dry run, fail-closed run, restore-validated manifest, API gate states,
+  restore rehearsal with an exact table-set check, and the fault-injection
+  refusal. **The production backup (B-1) is still BLOCKED.**
+- **Restore procedure corrected** in the runbook: the chosen manifest is
+  kept and the pre-restore dump goes to a separate directory; verification
+  requires an exact table-set match.
+- **Docker networks** (read-only): all inside `172.16.0.0/12`, no IPv6, no
+  `daemon.json`; no `192.168.0.0/16` pool exists today.
+- **Watchtower** self-updated at 2026-12-29T19:50:54Z; its log gives the
+  next run as 2026-12-30 19:51:23 UTC. The 1.27.0 binary excludes containers
+  labelled `com.centurylinklabs.watchtower.enable=false` without
+  `--label-enable`. W-1 is still open.
+- **Read-only recheck (V2.3.3.5D):**
+  - production identities are unchanged (api `c20673db96be`, frontend
+    `0406df4754ff`, restarts 0);
+  - migrations `0001`–`0006`; no migration delta at HEAD;
+  - production database `fantasy_gm` is 335 MB;
+  - the host disk is 90 % used, with about 11 GB free.
+  R-1 and D-1 still need the router admin page.
+- **Reviews:** security, repository guardian, automation and basketball QA
+  all PASS WITH CONDITIONS. The in-scope conditions were applied (extra
+  tests, README rules, restore steps).
+- Gates A (security and configuration), B (backup and rollback) and C
+  (controlled deployment) await owner approval; see the
+  [runbook](../runbooks/production-activation.md).
+
 ## V2.3.3.5B Production Activation Readiness (2026-12-29)
 
 **Status: PREPARATION ONLY. Nothing was deployed, rebuilt, recreated,

@@ -149,6 +149,10 @@ MAX_PROXY_HOPS = 3
 PRIVATE_RANGES = tuple(ipaddress.ip_network(net) for net in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "::1/128", "fc00::/7"))
 MIN_PREFIX = {4: 16, 6: 48}
+# Docker's 172.x default bridge pools (every network and gateway on the production host lies inside). Server-local,
+# hairpin and userland-proxy traffic reaches the proxies from a bridge gateway, so such an address is never an end user.
+# Not covered: Docker's 192.168.0.0/16 spill-over pools, custom daemon pools and IPv6 bridges (checked at activation).
+DOCKER_BRIDGE_RANGES = (ipaddress.ip_network("172.16.0.0/12"),)
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -189,6 +193,26 @@ def parse_hops(raw: str | int | None) -> int | None:
     return hops if 0 <= hops <= MAX_PROXY_HOPS else None
 
 
+def parse_client_networks(raw: str | None) -> list[Network] | None:
+    """parse_private_networks, and no entry may overlap a Docker bridge range (fail closed: None)."""
+    networks = parse_private_networks(raw)
+    if networks is None or any(_overlaps(network, DOCKER_BRIDGE_RANGES) for network in networks):
+        return None
+    return networks
+
+
+def parse_trusted_proxies(raw: str | None) -> list[Network] | None:
+    """parse_private_networks, and every entry must be one exact host (/32 or /128): never a whole Docker subnet."""
+    networks = parse_private_networks(raw)
+    if networks is None or any(network.prefixlen != network.max_prefixlen for network in networks):
+        return None
+    return networks
+
+
+def _overlaps(network: Network, others) -> bool:
+    return any(network.version == other.version and network.overlaps(other) for other in others)
+
+
 @dataclass(frozen=True)
 class PrivateConfig:
     clients: list[Network]
@@ -197,14 +221,17 @@ class PrivateConfig:
 
 
 def private_config(settings: Settings) -> PrivateConfig | None:
-    """The validated PERSONAL_PRIVATE configuration, or None (not configured). The owner secret is not used."""
-    clients = parse_private_networks(settings.private_client_cidrs)
+    """The validated PERSONAL_PRIVATE configuration, or None (not configured). The owner secret is not used.
+    Clients exclude Docker bridge ranges; trusted proxies are exact hosts; the two lists never overlap."""
+    clients = parse_client_networks(settings.private_client_cidrs)
     hops = parse_hops(settings.trusted_proxy_hops)
     if clients is None or hops is None or not origins_configured(settings):
         return None
     raw_trusted = settings.trusted_proxy_cidrs or ""
-    trusted = parse_private_networks(raw_trusted) if raw_trusted.strip() else []
+    trusted = parse_trusted_proxies(raw_trusted) if raw_trusted.strip() else []
     if trusted is None or (hops > 0 and not trusted):
+        return None
+    if any(_overlaps(client, trusted) for client in clients):  # a proxy is never an end user
         return None
     return PrivateConfig(clients=clients, trusted=trusted, hops=hops)
 

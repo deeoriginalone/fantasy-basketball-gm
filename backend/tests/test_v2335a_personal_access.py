@@ -20,7 +20,7 @@ ALLOWED = "100.101.1.2"
 PROXY = "172.18.0.3"
 PRIVATE = {"access_mode": "PERSONAL_PRIVATE", "private_client_cidrs": "100.101.0.0/16,192.168.1.0/24",
     "owner_origin": ORIGIN}
-BEHIND_PROXY = {**PRIVATE, "trusted_proxy_cidrs": "172.18.0.0/16", "trusted_proxy_hops": "1"}
+BEHIND_PROXY = {**PRIVATE, "trusted_proxy_cidrs": f"{PROXY}/32", "trusted_proxy_hops": "1"}  # exact host (V2.3.3.5C)
 DRAFT_SYNC = "/api/v2/draft/sessions/{session_id}/sync"
 GUARDED = [
     ("/api/v1/matchup/refresh", {"scope": "YAHOO_ONLY", "client_request_id": "private-req-01", "confirm": True}),
@@ -116,18 +116,18 @@ def test_owner_origin_is_an_exact_comma_list_and_a_single_value_is_unchanged():
 def test_settings_load_from_fbgm_environment_variables(monkeypatch):
     monkeypatch.setenv("FBGM_ACCESS_MODE", "PERSONAL_PRIVATE")
     monkeypatch.setenv("FBGM_PRIVATE_CLIENT_CIDRS", "100.101.0.0/16")
-    monkeypatch.setenv("FBGM_TRUSTED_PROXY_CIDRS", "172.18.0.0/16")
+    monkeypatch.setenv("FBGM_TRUSTED_PROXY_CIDRS", "172.18.0.3/32")
     monkeypatch.setenv("FBGM_TRUSTED_PROXY_HOPS", "1")
     monkeypatch.setenv("FBGM_OWNER_ORIGIN", ORIGIN)
     loaded = Settings()
     assert (loaded.access_mode, loaded.private_client_cidrs, loaded.trusted_proxy_cidrs, loaded.trusted_proxy_hops) == (
-        "PERSONAL_PRIVATE", "100.101.0.0/16", "172.18.0.0/16", "1")
+        "PERSONAL_PRIVATE", "100.101.0.0/16", "172.18.0.3/32", "1")
     assert access().access_configured(loaded)
 
 
 # ---- pure client derivation -----------------------------------------------------------------------------------------
 def derive(peer, xff, hops):
-    return access().derive_client(peer, xff, hops, nets("172.18.0.0/16") if hops else [])
+    return access().derive_client(peer, xff, hops, nets(f"{PROXY}/32,172.18.0.9/32") if hops else [])  # exact hosts
 
 
 def test_hops_zero_uses_the_peer_and_ignores_any_forwarded_for():
@@ -507,3 +507,100 @@ def test_observer_routes_keep_their_own_guards():
     unguarded = {(method, path) for method, path, deps in observer if not deps & guards}
     # /observe authenticates through its authorize_observer parameter dependency (not a route-level dependency).
     assert unguarded == {("POST", "/api/v2/draft/browser-observer/observe")}
+
+
+# ---- V2.3.3.5C: Docker bridge clients and exact trusted proxies -------------------------------------------------------
+# Production chain: client -> Caddy 172.21.0.5 -> nginx 172.21.0.4 -> api; bridge gateway 172.21.0.1.
+LAN_DESKTOP = "192.168.0.119"
+PROD_PROXIES = "172.21.0.4/32,172.21.0.5/32"
+PROD_LIKE = {"access_mode": "PERSONAL_PRIVATE", "private_client_cidrs": f"{LAN_DESKTOP}/32",
+    "trusted_proxy_cidrs": PROD_PROXIES, "trusted_proxy_hops": "2", "owner_origin": ORIGIN}
+
+
+@pytest.mark.parametrize("clients", ["172.21.0.1/32", "172.21.0.1", "172.21.0.0/16", "172.17.0.0/16",
+    "172.16.0.0/16", "172.31.255.254/32", "172.22.0.4/32", f"{LAN_DESKTOP}/32,172.21.0.1/32", "172.16.0.0/32",
+    "172.31.255.255/32", "::ffff:172.21.0.1/128", "::ffff:192.168.0.119/128"])
+def test_docker_bridge_or_gateway_client_networks_fail_closed(clients):
+    assert mode_configured(**{**PROD_LIKE, "private_client_cidrs": clients}) == ("PERSONAL_PRIVATE", False), clients
+
+
+@pytest.mark.parametrize("clients", [f"{LAN_DESKTOP}/32", "192.168.0.0/24", "100.101.0.0/16", "10.20.0.0/16",
+    "fd7a:115c:a1e0::/48", f"{LAN_DESKTOP}/32,100.101.1.2/32"])
+def test_lan_and_tailnet_client_networks_remain_valid(clients):
+    assert mode_configured(**{**PROD_LIKE, "private_client_cidrs": clients}) == ("PERSONAL_PRIVATE", True), clients
+
+
+@pytest.mark.parametrize("proxies", ["172.21.0.0/16", "172.21.0.4/31", "172.21.0.0/24", f"{PROD_PROXIES},172.21.0.0/16",
+    "fd00:1::/64", "fd00:1::4/127"])
+def test_trusted_proxies_must_be_exact_hosts(proxies):
+    assert mode_configured(**{**PROD_LIKE, "trusted_proxy_cidrs": proxies}) == ("PERSONAL_PRIVATE", False), proxies
+
+
+@pytest.mark.parametrize("proxies", [PROD_PROXIES, "172.21.0.4,172.21.0.5", "fd00:1::4/128,fd00:1::5/128",
+    "fd00:1::4,fd00:1::5"])
+def test_exact_host_trusted_proxies_are_valid(proxies):
+    assert mode_configured(**{**PROD_LIKE, "trusted_proxy_cidrs": proxies}) == ("PERSONAL_PRIVATE", True), proxies
+
+
+@pytest.mark.parametrize("clients, proxies", [(f"{LAN_DESKTOP}/32", f"{LAN_DESKTOP}/32,172.21.0.5/32"),
+    ("192.168.0.0/24", "192.168.0.5/32,172.21.0.5/32"), ("fd00:1::/64", "fd00:1::4/128,172.21.0.5/32")])
+def test_client_and_trusted_proxy_lists_must_not_overlap(clients, proxies):
+    fields = {**PROD_LIKE, "private_client_cidrs": clients, "trusted_proxy_cidrs": proxies}
+    assert mode_configured(**fields) == ("PERSONAL_PRIVATE", False)
+
+
+def test_production_chain_decisions(private_app, tmp_path):
+    """Caddy -> nginx -> api with hops 2: only the Caddy-supplied client counts; the bridge gateway, the proxies and
+    forged or mis-counted chains never pass."""
+    client_for, config, calls = private_app
+    path = "/api/v1/waivers/refresh"
+    config["settings"] = Settings(**PROD_LIKE, refresh_backup_manifest_path=write_ready_backup(tmp_path))
+    nginx, caddy = "172.21.0.4", "172.21.0.5"
+
+    def decide(peer, xff, origin=ORIGIN):
+        headers = {"X-Forwarded-For": xff} if xff is not None else {}
+        if origin is not None:
+            headers["Origin"] = origin
+        return post(client_for(peer), path, None, headers=headers)
+    denied, unverified = (403, {"code": "PRIVATE_ACCESS_DENIED"}), (403, {"code": "PRIVATE_ACCESS_UNVERIFIED"})
+    assert decide(nginx, f"{LAN_DESKTOP}, {caddy}") == ("REACHED", None)
+    calls.clear()
+    assert decide(nginx, f"172.21.0.1, {caddy}") == denied, "hairpin / userland-proxy traffic from the gateway"
+    assert decide(nginx, f"{LAN_DESKTOP}, 8.8.8.8, {caddy}") == denied, "spoofed left-most entry is ignored"
+    assert decide(nginx, f"8.8.8.8, {caddy}") == denied, "public client"
+    assert decide("172.21.0.6", f"{LAN_DESKTOP}, {caddy}") == unverified, "untrusted reverse proxy"
+    assert decide("172.21.0.1", f"{LAN_DESKTOP}, {caddy}") == unverified, "gateway as the direct peer"
+    assert decide(nginx, LAN_DESKTOP) == unverified, "too few hops"
+    assert decide(nginx, f"{LAN_DESKTOP}, {LAN_DESKTOP}") == unverified, "last hop is not a trusted proxy"
+    assert decide(nginx, None) == unverified, "missing X-Forwarded-For"
+    assert decide(nginx, f"{LAN_DESKTOP}, {caddy}", origin="https://evil.example") == (
+        403, {"code": "OWNER_ORIGIN_REJECTED"})
+    assert decide(nginx, f"{LAN_DESKTOP}, {caddy}", origin=None) == (403, {"code": "OWNER_ORIGIN_REJECTED"})
+    assert decide(nginx, f"{LAN_DESKTOP}, {caddy}", origin="null") == (403, {"code": "OWNER_ORIGIN_REJECTED"})
+    assert decide(nginx, f"{LAN_DESKTOP}, ::ffff:172.21.0.1, {caddy}") == denied, "mapped gateway left of Caddy"
+    assert decide(nginx, f"::ffff:172.21.0.1, {caddy}") == denied, "IPv4-mapped gateway is still the gateway"
+    assert decide("::ffff:172.21.0.4", f"{LAN_DESKTOP}, ::ffff:{caddy}") == ("REACHED", None), "mapped proxies"
+    calls.clear()
+    config["settings"] = Settings(**{**PROD_LIKE, "trusted_proxy_hops": "1"},
+        refresh_backup_manifest_path=write_ready_backup(tmp_path))
+    assert decide(nginx, f"{LAN_DESKTOP}, {caddy}") == denied, "hops 1 makes Caddy the client: never allowed"
+    config["settings"] = Settings(**{**PROD_LIKE, "trusted_proxy_hops": "3"},
+        refresh_backup_manifest_path=write_ready_backup(tmp_path))
+    assert decide(nginx, f"{LAN_DESKTOP}, {caddy}") == unverified, "hops 3 needs more entries"
+    assert decide(nginx, f"{LAN_DESKTOP}, 8.8.8.8, {caddy}") == unverified, "hops 3: untrusted middle hop"
+    config["settings"] = Settings(**{**PROD_LIKE, "trusted_proxy_cidrs": "", "trusted_proxy_hops": "0"},
+        refresh_backup_manifest_path=write_ready_backup(tmp_path))
+    assert decide("172.21.0.1", f"{LAN_DESKTOP}") == denied, "hops 0: the gateway peer is the client and is denied"
+    assert calls == []
+
+
+@pytest.mark.parametrize("path, payload", GUARDED)
+@pytest.mark.parametrize("overrides", [{"private_client_cidrs": "172.21.0.1/32"},
+    {"trusted_proxy_cidrs": "172.21.0.0/16"}, {"private_client_cidrs": f"{LAN_DESKTOP}/32,172.21.0.5/32"}])
+def test_v2335c_invalid_private_configs_fail_closed_over_http(private_app, path, payload, overrides):
+    client_for, config, calls = private_app
+    config["settings"] = Settings(**{**PROD_LIKE, **overrides})
+    assert post(client_for("172.21.0.4"), path, payload,
+        headers={"Origin": ORIGIN, "X-Forwarded-For": f"{LAN_DESKTOP}, 172.21.0.5"}) == (
+        503, {"code": "PRIVATE_ACCESS_NOT_CONFIGURED"}), (path, overrides)
+    assert calls == []

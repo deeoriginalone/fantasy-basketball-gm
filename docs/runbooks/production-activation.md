@@ -1,4 +1,4 @@
-# Production Activation Runbook (V2.3.3.5B, 2026-12-29)
+# Production Activation Runbook (V2.3.3.5B, updated V2.3.3.5C, 2026-12-29)
 
 **Status: PREPARED, NOT EXECUTED.** No write, deployment or refresh step
 in this document has been executed; only the read-only checks recorded
@@ -31,6 +31,15 @@ time. Desktop addresses are placeholders on purpose.
   production Caddy and PostgreSQL containers when their upstream images
   change. Labels in an override only take effect when those containers are
   recreated (step 11a).
+  Watchtower itself self-updated at 2026-12-29T19:50:54Z (`nickfedor/watchtower`
+  1.27.0, same flags); its next run is about **2026-12-30 19:51 UTC**. Schedule
+  activation windows away from that time or apply W-1 first. V2.3.3.5D re-read
+  the scheduler log ("Next scheduled run: 2026-12-30 19:51:23 UTC") and confirmed
+  that this 1.27.0 binary excludes a container whose
+  `com.centurylinklabs.watchtower.enable` label is `false` even without
+  `--label-enable` (log string "Container excluded by disabled label"). Live
+  exclusion is verified only after the labelled containers exist (step 11a/11b
+  check, then the next scheduler log).
 
 ## Network, exposure, DHCP, proxy and access
 
@@ -63,6 +72,9 @@ Record the result (yes/no per item) for the deployment approval; do not change s
   the device identity cannot be proven from this host.
 - **New finding:** the server itself (192.168.0.85) also uses DHCP (`proto dhcp`). The production origin
   `https://192.168.0.85:18002`, Caddy `PUBLIC_HOST` and the TLS certificate depend on it.
+  V2.3.3.5D: systemd-networkd shows a DHCPv4 lease from 192.168.0.1 that renewed to the same address on
+  2026-12-13 and 2026-12-24. That is consistent with a reservation but does not prove one. The UPnP listing is
+  unchanged (only the Tailscale UDP mapping).
 
 Owner action D-1: in the router's DHCP client/reservation list, confirm reservations for **both** the server
 (192.168.0.85) and the desktop, and that the desktop entry is the intended PC (compare its MAC
@@ -110,10 +122,16 @@ Source verified (`config.py`, `owner_auth.py`):
 | `FBGM_SYNTHETIC_PROVIDERS`, `FBGM_OWNER_ALLOW_INSECURE_PREVIEW`, `FORWARDED_ALLOW_IPS` | unset | **must stay unset** | — |
 
 Preview-only values (`192.168.0.85/32` client, preview proxy `172.22.0.4/32`, hops 1) must not be copied.
-The allowlist accepts only private/CGNAT/loopback ranges (IPv4 ≥ /16); a `0.0.0.0/0` entry is 503. It does **not**
-reject Docker bridge addresses: never add `172.21.0.1` or any `172.16.0.0/12` bridge address to the client list
-(server-local, hairpin and userland-proxy traffic arrive from the gateway, so that would authorize them).
-Follow-up (code, separate ticket): refuse client entries inside the Docker subnet or overlapping the proxy list.
+The allowlist accepts only private/CGNAT/loopback ranges (IPv4 ≥ /16); a `0.0.0.0/0` entry is 503.
+**V2.3.3.5C:** `private_config` now also fails closed (503
+`PRIVATE_ACCESS_NOT_CONFIGURED`) when any client entry overlaps `172.16.0.0/12` (every Docker bridge on this
+host, including the gateway `172.21.0.1`), when any trusted proxy is not an exact host (`/32` or `/128`), or when
+a client entry overlaps a trusted proxy. Server-local, hairpin and userland-proxy traffic arrive from the bridge
+gateway, so such entries would have authorized them. The proposed values above remain valid. Residual limits:
+a genuine LAN inside `172.16.0.0/12` must use OWNER_SESSION; Docker can allocate `192.168.0.0/16` pools once the
+`172.x` pools are exhausted (none exist today; re-check `docker network ls` before activation); loopback remains
+accepted. Deploying this build with a subnet-wide `FBGM_TRUSTED_PROXY_CIDRS` would fail closed (503); production
+sets none today.
 
 ### Behaviour change on deployment (fail-closed)
 
@@ -133,6 +151,13 @@ only (no backup gate). Active Yahoo draft sync under the guard is **NOT VERIFIED
 ## Backup readiness — BLOCKED
 
 ### Script contract (verified in `scripts/refresh-backup-readiness.sh`, 287 lines)
+
+V2.3.3.5C disposable validation (synthetic 4-table database, no production data): dry run exit 3 created
+nothing; an empty source failed closed with no manifest; a real run exited 0 with a restore-validated manifest
+(sha256 independently matched, dump and manifest 0600). The API gate read it as READY, BACKUP_TOO_OLD at +13 h,
+MANIFEST_MISSING and BACKUP_NOT_CONFIGURED as expected. A `--clean --if-exists --single-transaction` restore
+into a drifted disposable target matched every row count. Retention: the script never prunes; before each run
+check free disk (`df -h backups/`) and remove superseded `*.dump` files that no manifest references.
 
 - No default target: `-d DB_NAME` and `-c CONTAINER` (or `-p PROJECT -s SERVICE`) required; without `--yes`
   it prints the target and exits 3, creating nothing.
@@ -157,6 +182,11 @@ only (no backup gate). Active Yahoo draft sync under the guard is **NOT VERIFIED
 | `backups/refresh-readiness/` (production default output) | **empty** | — |
 | `backups/preview-v2335a/` | manifest v2, `database=fbgm_preview`, created 2026-12-29T15:23:58Z, restore validated, 29 tables, row counts match | **No** — preview database |
 | `backups/preview-v2335a-owner/` | preview owner-secret file (not opened) | No |
+
+Production database (read-only, 2026-12-29): container `fantasy-basketball-gm-db-1`, database and user
+`fantasy_gm`, size 335 MB; the preview dump of a similar database was 139 MB. The root filesystem is 90 % used
+(about 11 GB free): run `df -h /home/deeoriginalone/fantasy-basketball-gm` first and stop below 2 GB free. The
+api runs as root, so it can read the 0600 manifest and dump through the read-only mount.
 
 **No verified production backup exists.** Status: **BLOCKED** until a separately authorized run of
 the step-5 backup command (run from the repository root) produces a READY manifest. Because the gate's max age is 12 h, the backup must be re-run before each refresh session.
@@ -265,32 +295,42 @@ the bridge gateway, under its own approval.
 
 ## Deployment runbook
 
-Target: deploy `82005e2` (or a later approved docs-only HEAD with identical application source) to the
+Target: deploy the approved HEAD that contains the V2.3.3.5C security fix (its application source differs from
+`82005e2` only in `backend/app/core/owner_auth.py`; any further difference needs new approval) to the
 `fantasy-basketball-gm` Compose project. **No migration. No refresh.** Run every command from the repository root
 (`cd /home/deeoriginalone/fantasy-basketball-gm`). `ACT=docker-compose.activation.yml`,
 `NET=docker-compose.network.yml` (only with N-1). Stop at the first failed check; rollback = section R.
 
+Before steps 5, 11a and 11b (database or proxy restart): `GET $B/api/v1/waivers/refresh` and
+`GET $B/api/v1/matchup/refresh` must show no running job (the current production build serves the legacy refresh
+POST without authentication). Before any `down`: `docker compose ps -a` lists exactly the four production
+containers (the preview `fbgm-dmcc-prev-api` carries this project's labels from its image; Compose ignores it
+today). Never use `--remove-orphans`, `--rmi` or `docker image prune -a` while a rollback may be needed (tags do
+not protect an image from `prune -a` once no container uses it). Watchtower timing: `docker logs watchtower 2>&1 |
+grep 'Next scheduled run' | tail -1`; finish steps 11a/11b at least one hour before that run, and after it confirm
+the labelled containers were excluded ("Container excluded by disabled label" or no recreation).
+
 | # | Step | Command / check (read-only unless marked WRITE) | Pass condition |
 |---|---|---|---|
 | 1 | Owner approval | Written approval naming: deploy, N-1 yes/no, W-1 yes/no, A-1 access mode, backup run, step 15b probes | All decisions recorded |
-| 2 | Repository verification | `git status -sb`; `git rev-parse HEAD origin/main`; `git ls-remote origin refs/heads/main`; `git diff --stat 82005e2 HEAD -- backend frontend` | Clean, equal, empty app diff |
-| 3 | Production config review | Owner edits `.env` (WRITE, owner) from the proposed environment; `docker compose -f docker-compose.yml -f $ACT [-f $NET] config --quiet`; confirm `WAIVER_MANAGER_TEAM_KEY` is unset or `478.l.50505.t.9` | Renders; no synthetic/insecure flags; no bridge address in the client list; `MATCHUP_REFRESH_ENABLED=false` |
-| 4 | Network / proxy verification | Router R-1 and DHCP D-1 owner checks done; `docker network inspect fantasy-basketball-gm_default`; nginx log peer = Caddy | R-1/D-1 recorded; peers match the trusted /32s |
-| 5 | Backup execution (WRITE to `backups/` only, separately authorized; must precede the first `up` with the mount so Docker does not create the directory as root) | `cd /home/deeoriginalone/fantasy-basketball-gm && scripts/refresh-backup-readiness.sh --yes -c fantasy-basketball-gm-db-1 -d <POSTGRES_DB> -o "$PWD/backups/refresh-readiness"`; not while a refresh job runs | exit 0; manifest written |
-| 6 | Backup restore verification | Manifest: `restore_validated=true`, `pg_restore_list_ok=true`, `row_counts_match=true`, `database=<POSTGRES_DB>`, mode 0600; script log shows disposable restore | All true |
+| 2 | Repository verification | `git status -sb`; `git rev-parse HEAD origin/main`; `git ls-remote origin refs/heads/main`; `git diff --stat 82005e2 HEAD -- backend frontend` | Clean, equal; app diff is only `backend/app/core/owner_auth.py` and `backend/tests/test_v2335a_personal_access.py` |
+| 3 | Production config review | Owner edits `.env` (WRITE, owner) from the proposed environment; `docker compose -f docker-compose.yml -f $ACT [-f $NET] config --quiet`; confirm `WAIVER_MANAGER_TEAM_KEY` is unset or `478.l.50505.t.9` | Renders; no synthetic/insecure flags; the client list is exactly one desktop `/32` (never `192.168.0.0/24` or wider, never the server's own `192.168.0.85`, never a bridge address); `MATCHUP_REFRESH_ENABLED=false` |
+| 4 | Network / proxy verification | Router R-1 and DHCP D-1 owner checks done; `docker network inspect fantasy-basketball-gm_default`; nginx log peer = Caddy; every network: `docker network ls -q \| xargs docker network inspect -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}ipv6={{.EnableIPv6}}'` and `ls /etc/docker/daemon.json` | R-1/D-1 recorded; peers match the trusted /32s; every subnet inside `172.16.0.0/12`, every `ipv6=false`, no `daemon.json` (else stop: the client check does not cover other pools). Repeat after any new network is created |
+| 5 | Backup execution (WRITE to `backups/` only, separately authorized; must precede the first `up` with the mount so Docker does not create the directory as root) | `cd /home/deeoriginalone/fantasy-basketball-gm && scripts/refresh-backup-readiness.sh --yes -c fantasy-basketball-gm-db-1 -d fantasy_gm -o "$PWD/backups/refresh-readiness"` (database name verified 2026-12-29; re-check `POSTGRES_DB`); not while a refresh job runs | exit 0; manifest written |
+| 6 | Backup restore verification | `M=backups/refresh-readiness/refresh-backup-manifest.json; stat -c %a $M; jq '{restore_validated,pg_restore_list_ok,row_counts_match:.restore_validation.row_counts_match,database,file_mode,dump_file,sha256,tables:(.table_inventory\|length)}' $M`; `(cd backups/refresh-readiness && sha256sum "$(jq -r .dump_file refresh-backup-manifest.json)")` vs the manifest's `sha256` | Mode `600`; the three flags `true`; `database=fantasy_gm`; 29 tables; sha256 equal; script log shows the disposable restore |
 | 7 | Existing image identification | `docker inspect fantasy-basketball-gm-{api,frontend}-1 --format '{{.Image}}'` | Expect `c20673db96be…` / `0406df4754ff…` (or record the new values) |
-| 8 | Rollback image tagging (WRITE: tags only) | `T=rollback-<deploy YYYYMMDD>`; `docker image ls fantasy-basketball-gm-api:$T` must be empty first (`docker tag` overwrites silently); `docker tag <api image id> fantasy-basketball-gm-api:$T`; same for frontend | Both tags exist, pointing at the step-7 ids, before any build |
-| 9 | DB baseline | `SELECT revision FROM schema_migrations`; table set; row counts of every public table; league-scoped `max(imported_at)` from `leagues`, `fantasy_teams`, `rosters`; `count(*)`, `max(game_date)`, `max(imported_at)` from `nba_games` and `player_game_logs` | Recorded |
-| 10 | Build verification (WRITE: images) | `docker compose -f docker-compose.yml -f $ACT build api frontend` | Build OK; new image ids recorded |
+| 8 | Rollback image tagging (WRITE: tags only) | `T=rollback-<deploy YYYYMMDD>`; `docker image inspect fantasy-basketball-gm-api:$T` must **fail** (exit ≠ 0) first, same for frontend (`docker tag` overwrites silently); `docker tag <api image id> fantasy-basketball-gm-api:$T`; same for frontend | Both tags exist, pointing at the step-7 ids, before any build. The build replaces `:latest`, which the preview stack and the test harness also use |
+| 9 | DB baseline (read-only) | `docker exec -i fantasy-basketball-gm-db-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' < $EV/baseline.sql > $EV/baseline-step9.txt` with `EV=qa-work/<activation evidence folder>` and `$EV/baseline.sql` saved from [DB baseline query](#db-baseline-query) | Recorded |
+| 10 | Build verification (WRITE: images) | `docker compose -f docker-compose.yml -f $ACT build api frontend`; then tag the new ids `:deployed-<YYYYMMDD>` (same absent-first check) so a rollback can be rolled forward without a rebuild | Build OK; new image ids recorded and tagged |
 | 11a | Watchtower opt-out for db/caddy (WRITE, only if W-1 approved **and N-1 not approved**; with N-1 skip it — the step-11b `down`/`up` applies the labels to all four services; brief DB and proxy interruption) | `docker compose -f docker-compose.yml -f $ACT up -d --no-deps db caddy`; `docker inspect -f '{{index .Config.Labels "com.centurylinklabs.watchtower.enable"}}' fantasy-basketball-gm-db-1 fantasy-basketball-gm-caddy-1` | Both `false`; db healthy. Without N-1, re-read Caddy's address and update `FBGM_TRUSTED_PROXY_CIDRS` if it moved |
-| 11b | Controlled deployment (WRITE) | Without N-1: `docker compose -f docker-compose.yml -f $ACT up -d --no-deps api frontend`. With N-1: `docker compose -f docker-compose.yml -f $ACT -f $NET down` (no `-v`) then `up -d` (network recreated, volumes kept) | Containers running |
-| 11c | Address re-check | `docker network inspect fantasy-basketball-gm_default`: exactly db, api, frontend, caddy; frontend and caddy addresses equal the trusted /32s | Match. If not (no N-1): update `.env`, `docker compose -f docker-compose.yml -f $ACT up -d --no-deps api`, then `docker compose restart frontend` |
+| 11b | Controlled deployment (WRITE) | Without N-1: `docker compose -f docker-compose.yml -f $ACT up -d --no-deps api frontend`. With N-1 (full outage, about a minute): `docker compose -f docker-compose.yml -f $ACT -f $NET down` (no `-v`, no `--remove-orphans`) then `docker compose -f docker-compose.yml -f $ACT -f $NET up -d --no-build` (network recreated; `postgres_data`, `caddy_data`, `caddy_config` kept) | Containers running |
+| 11c | Address re-check | `docker network inspect fantasy-basketball-gm_default`: exactly db, api, frontend, caddy; frontend and caddy addresses equal the trusted /32s (with N-1: exactly `.2` db, `.3` api, `.4` frontend, `.5` caddy, before PERSONAL_PRIVATE is relied on) | Match. Without N-1 a mismatch is expected after 11a/11b (fails closed until fixed). If not (no N-1): update `.env`, `docker compose -f docker-compose.yml -f $ACT up -d --no-deps api`, then `docker compose restart frontend` |
 | 12 | Health | `curl -sk https://192.168.0.85:18002/api/v1/health` = 200; `docker inspect` restarts 0; `docker logs --tail 50` api shows no traceback; nginx not 502 | All OK. After **any** api-only recreate run `docker compose restart frontend` (nginx resolves `api` once) and re-check |
 | 13 | Source verification | Repeat the sha256 comparison of `app/**/*.py` in the container vs `git archive HEAD backend/app` | 0 differences |
 | 14 | Bundle verification | `docker exec … grep -c "REFRESH EVERYTHING" /usr/share/nginx/html/assets/index-*.js` ≥ 1; bundle name matches a local HEAD build | OK |
 | 15 | GET-only acceptance | [Production acceptance](#production-acceptance) GET checks A-1…A-11, A-14, A-15, A-17 | All PASS |
 | 15b | Non-GET rejection probes (**owner approval at execution time**) | [Production acceptance](#production-acceptance) A-12, A-12b, A-13, A-13a/c/d; A-13b separately | Rejected with the expected codes; no job started |
-| 16 | DB integrity comparison (A-16) | Repeat step 9 | Revisions 0001–0006 only; same table set, row counts and timestamps (no writes) |
+| 16 | DB integrity comparison (A-16) | Repeat step 9; `diff` the two outputs | Revisions 0001–0006 only; same table set, row counts and timestamps; write counters per [A-16](#integrity-step-16) |
 | 17 | Owner signoff | Owner reviews `/matchup`, `/waivers` at 1440×1000 | Signed |
 
 Never in this runbook: `docker compose down -v`, migrations, `MATCHUP_REFRESH_ENABLED=true`, any POST refresh other
@@ -308,15 +348,19 @@ manually (`docker compose -f docker-compose.yml -f $ACT [-f $NET] up -d`) and re
 2. **Application:** retag `…:$T` to the Compose image names
    (`docker tag fantasy-basketball-gm-api:$T fantasy-basketball-gm-api`, same for frontend); verify
    `docker image inspect fantasy-basketball-gm-api --format '{{.Id}}'` equals the step-7 id; then
-   `docker compose -f docker-compose.yml [-f $NET] up -d --no-deps --no-build --force-recreate api frontend`
-   (keep `$NET` if N-1 was applied, otherwise Compose rejects the network). Verify steps 11c–14 against the old
+   `docker compose -f docker-compose.yml -f $ACT [-f $NET] up -d --no-deps --no-build --force-recreate api frontend`
+   (keep `$ACT` so the Watchtower labels stay; keep `$NET` if N-1 was applied — without it Compose may recreate
+   the network, a full outage). The old build ignores the extra settings. Retagging changes what the preview
+   container runs the next time it is recreated. Verify steps 11c–14 against the old
    hashes (the 2026-12-29 baseline: bundle `index-DrXUpJOH.js`; per-file hashes in the local readiness evidence).
 3. **Network (only if N-1 was applied and must be undone):** run **before** any R2 without `$NET`:
-   `docker compose -f docker-compose.yml -f $ACT -f $NET down` (no `-v`), then `up -d` without `$NET`;
-   addresses become dynamic again; update `FBGM_TRUSTED_PROXY_CIDRS` and recreate api + restart frontend.
+   `docker compose -f docker-compose.yml -f $ACT -f $NET down` (no `-v`, no `--remove-orphans`), then
+   `docker compose -f docker-compose.yml -f $ACT up -d --no-build` (full outage); addresses become dynamic again; update `FBGM_TRUSTED_PROXY_CIDRS` and recreate api + restart frontend.
 4. **Database:** never needed for an application-only deploy (no migration). See
    [Database restore](#database-restore-separately-authorized).
 5. **Git:** revert with a new commit only; no history rewrite.
+6. **Watchtower labels:** `false` labels only opt containers out, so leaving them is normally the safer rollback;
+   removing them means recreating db and Caddy (database and proxy outage; without N-1 Caddy's address may move).
 
 ### Database restore (separately authorized)
 
@@ -325,11 +369,17 @@ manually (`docker compose -f docker-compose.yml -f $ACT [-f $NET] up -d`) and re
 1. Stop writers: `docker compose stop api` (no refresh job can run; a job interrupted by a crash loses its
    in-memory record (R6), its advisory lock is released when the connection drops, and stages already committed
    stay written).
-2. Pre-restore dump of the current state: rerun step 5 (a new manifest; the previous dump stays).
-3. Restore the chosen READY dump:
+2. Keep the chosen dump's manifest, then take a pre-restore dump of the current state **into a separate
+   directory** so the live manifest is not overwritten:
+   `cp -p backups/refresh-readiness/refresh-backup-manifest.json backups/restore-<ts>-chosen-manifest.json`
+   (or the manifest that references the chosen dump), then rerun the step-5 script with
+   `-o backups/pre-restore-<ts>`.
+3. Restore the chosen READY dump (check its sha256 against the kept manifest first):
    `docker exec -i fantasy-basketball-gm-db-1 sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --single-transaction --exit-on-error' < backups/refresh-readiness/<dump file>`.
-4. Verify: every public table's row count equals that dump's manifest `table_inventory`; `schema_migrations`
-   = 0001–0006.
+4. Verify against the kept manifest: the set of public base tables equals the `table_inventory` keys
+   **exactly** (`--clean` drops only objects in the dump, so an extra table survives and must be investigated),
+   every table's row count equals its inventory value, and `schema_migrations` = 0001–0006 (rehearsed on a
+   disposable target in V2.3.3.5C: an extra table survived the restore and this check detected it).
 5. Start: `docker compose -f docker-compose.yml -f $ACT [-f $NET] up -d --no-deps api`, then
    `docker compose restart frontend`; step 12 health.
 
@@ -337,7 +387,9 @@ manually (`docker compose -f docker-compose.yml -f $ACT [-f $NET] up -d`) and re
 
 Base `B=https://192.168.0.85:18002`, `curl -sk`. League `478.l.50505`, team `478.l.50505.t.9` (must equal
 `WAIVER_MANAGER_TEAM_KEY`). `D` = today's fantasy date, `YYYY-MM-DD`, America/Los_Angeles. All routes and responses
-verified in source at `82005e2`. Desktop checks at **1440×1000**.
+verified in source at `82005e2` (the security commit changes only `owner_auth.py`). In OWNER_SESSION, A-3 and the
+UI checks need an owner login in the browser; the login is an approved, non-provider action and writes nothing to
+the database. Desktop checks at **1440×1000**.
 
 ### GET-only checks (step 15)
 
@@ -350,17 +402,18 @@ verified in source at `82005e2`. Desktop checks at **1440×1000**.
 | A-4 | Waiver refresh status | `GET $B/api/v1/waivers/refresh` | 200; persisted freshness; no job started |
 | A-5 | Lineup context | `GET $B/api/v1/lineup/context` | 200; league/team keys as above |
 | A-6 | Today's lineup | `GET $B/api/v1/leagues/478.l.50505/teams/478.l.50505.t.9/lineup?date=$D` | 200; conditional, non-executable plan |
-| A-6n | Negative: missing date / wrong team | same without `date`; same with another team key | 422 each |
+| A-6n | Negative: missing date / wrong team / wrong league | same without `date`; same with another team key; same with league `478.l.99999` | 422 for missing date and wrong team; wrong league: 4xx, never 200 data or 500 |
 | A-7 | 14-day plan | `GET …/lineup/plan` | 200 |
 | A-8 | Scenario (Best Moves input) | `GET …/lineup/scenarios?pairs=<ADD_ID>:<DROP_ID>` with ids from persisted data | 200 |
 | A-8n | Negative: no pair or activation | `GET …/lineup/scenarios` | 422 "At least one ADD:DROP pair or activation is required" |
-| A-9 | Waiver board | `GET $B/api/v1/waivers?mode=this_week` (the page's board call) | 200 within the heavy-read budget |
+| A-9 | Waiver board | `GET $B/api/v1/waivers?mode=this_week` (the page's board call) | 200 in under 60 s (nginx answers 504 at 60 s); no 499/504 in the api and nginx logs |
 | A-9b | Replacements / transactions | `GET $B/api/v1/waivers/replacements?drop_player_id=<rostered id>&mode=this_week`; `GET $B/api/v1/waivers/transactions?mode=this_week` | 200 each; without `drop_player_id` → 422 |
 | A-10 | Learning reports | `GET $B/api/v1/learning/model-performance`, `GET $B/api/v1/learning/learning-summary` | 200 with `"status":"NOT CONFIGURED"` (`LEARNING_REPORT_DIR` unset) — never 500 |
-| A-11 | UI `/matchup` at 1440×1000 | Daily Matchup Command Center, Weekly Points Maximizer, Today's lineup, Best Moves, roster protection, IL handling, weekly opportunities, data freshness; refresh toolbar visible but disabled; 0 console errors | Matches the validated preview |
+| A-11 | UI `/matchup` at 1440×1000, browser devtools open (Console + Network, "Preserve log") | Each surface checked separately: Daily Matchup Command Center, Weekly Points Maximizer, Today's lineup, Best Moves, roster protection, IL handling, weekly opportunities — heading visible and either data or an explicit empty/stale state; data freshness label shows a persisted timestamp (equal to A-4's); REFRESH buttons present with the `disabled` attribute; RECALCULATE clicked once | Every surface PASS individually; Network shows **0 non-GET** requests during load, date change and RECALCULATE; Console 0 errors |
+| A-11b | Date selection | Change the date today → tomorrow → today | Each lineup GET carries the new `date=`; the views re-render; only GETs sent |
 | A-14 | Denied device UI (1440×1000 if a desktop) | Open `/matchup` from a non-allowlisted LAN device | Denied line shown, controls disabled |
 | A-15 | Draft sync guard | Only `GET $B/api/v2/draft/sessions/{id}/sync` when an existing session id is known; **never** the POST (it calls Yahoo when allowed) | Read-only state; guard verified by source + A-3 mode |
-| A-17 | No automatic Yahoo transactions | api logs and the Yahoo roster | No transaction request; roster unchanged by the app |
+| A-17 | No automatic Yahoo transactions | `docker logs --since <step-15 start> fantasy-basketball-gm-api-1 2>&1 \| grep -Eic 'yahoo\|fantasysports\|import\|transaction'`; nginx access log for the window: no POST/PUT/PATCH/DELETE except the step-15b probes; owner compares the Yahoo roster | 0 provider/import/transaction lines (refresh is disabled, so no POST can start a job); roster unchanged by the app |
 
 ### Non-GET rejection probes (step 15b — owner approval at execution time)
 
@@ -383,10 +436,30 @@ Precondition: record `docker exec fantasy-basketball-gm-caddy-1 caddy version` (
 
 | ID | Check | Expected |
 |---|---|---|
-| A-16 | Step 9 vs step 16: revisions, table set, per-table row counts, league-scoped and NBA timestamps; prediction store: 6 artifacts OK, `learning-summary.json` mismatch unchanged | Identical |
+| A-16 | Step 9 vs step 16: revisions, table set, per-table row counts, league-scoped and NBA timestamps, and the `pg_stat_user_tables` write counters. The step-15b probes and an OWNER_SESSION login are not expected to write | Revisions, table set, row counts and timestamps identical to the **original** step-9 output; `n_tup_ins`/`n_tup_upd`/`n_tup_del` identical to the latest write-counter snapshot (any change: identify the writer before signoff). If the database restarted in step 11, take a fresh write-counter snapshot after step 12 (counters normally survive a clean restart but are lost after a crash or immediate shutdown); it replaces only the counters, never the step-9 data comparison |
+| A-16b | Prediction store | `sha256sum -c qa-work/v2332-genuine-evaluation/baseline/immutable-artifacts.sha256` (local evidence) | 6 OK; `learning-summary.json` FAILED with the unchanged pre-existing hash `d6228618f7917f09747fcc90f8e9902b3cfa0c85b25403aa12c0e0286eb6f73c` |
+
+#### DB baseline query
+
+`baseline.sql` (read-only; save as `$EV/baseline.sql`; run at step 9, again after step 12 if the database was restarted — counters only — and at step 16):
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT 'rev', revision FROM schema_migrations ORDER BY revision;
+SELECT 'rows', table_name, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', table_name), false, true, '')))[1]::text
+  FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name;
+SELECT 'writes', relname, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_user_tables ORDER BY relname;
+SELECT 'ts', 'leagues', max(imported_at) FROM leagues WHERE league_key = '478.l.50505';
+SELECT 'ts', 'fantasy_teams', max(imported_at) FROM fantasy_teams WHERE league_key = '478.l.50505';
+SELECT 'ts', 'rosters', max(imported_at) FROM rosters WHERE league_key = '478.l.50505';
+SELECT 'nba_games', count(*), max(game_date), max(imported_at) FROM nba_games;
+SELECT 'player_game_logs', count(*), max(game_date), max(imported_at) FROM player_game_logs;
+COMMIT;
+```
 
 Not proposed for production: the untrusted-peer (`PRIVATE_ACCESS_UNVERIFIED`) case, which needs a container on the
-production network; it was proven on the preview (local evidence `qa-work/v2335a-personal-access/`).
+production network; it was proven on the preview (local evidence `qa-work/v2335a-personal-access/`). This residual
+is part of the owner signoff (step 17).
 
 ## First live refresh
 
